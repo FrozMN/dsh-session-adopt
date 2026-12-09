@@ -42,7 +42,7 @@ This plugin closes that gap at runtime:
 - **Automatic Workspace creation** for new sessions whose canonical `cwd` has no registration.
 - **Idempotent, serialized scans**; failures are reported per session instead of aborting the scan.
 - **Cross-harness detection** of foreign session stores (`pi` and `VS Code Copilot` shipped, adapter slots for Claude Code, Codex, Gemini CLI and OpenCode). Foreign stores are only ever read.
-- **Import dialog** in the sidebar footer: a window listing detected sessions with harness badge, title, cwd, message count, model and target Workspace; select several and import in one click, with per-row outcomes and English/Chinese copy.
+- **Import dialog** in the sidebar footer: a window listing detected sessions with harness badge, title, cwd, message count, model and target Workspace; **search by title or folder path** (path-shaped queries list the sessions under that folder, ranked, with match counts); select several and import in one click, with per-row outcomes and English/Chinese copy.
 - **Native session synthesis**: the foreign conversation is converted into a validated DSH v4 durable session (turns, steps, tool calls/results, title) without calling a model during the import.
 - **Workspace creation and attachment**: imports land in the Workspace matching the session's canonical `cwd`; a missing Workspace is created on explicit import.
 - **Idempotent imports**: deterministic session ids mean re-importing the same foreign session reports “already imported” instead of creating a duplicate.
@@ -125,13 +125,21 @@ visible in both the expanded sidebar and the collapsed rail.
 2. The dialog lists every detected foreign session, grouped by harness. Rows show the harness badge, the
    session title, its working directory, message count, model and the Workspace it will land in
    (`→ existing workspace`, or `→ new workspace: /path`).
-3. Select one or more rows (or **Select all**), then **Import selected**.
-4. Each row reports its outcome: imported (with the new DSH session id and Workspace), already imported,
+3. Narrow the list with the **search box** above it: type part of a title (several words all have to
+   match) or a folder path such as `D:\code\my-app` to list the sessions held under that folder. A
+   path-shaped query is matched as one phrase, is case-insensitive, accepts either separator, and ranks
+   exact/nested folder matches first; the row header shows `matched / total` and a **Path** chip appears
+   while a path query is active. `Ctrl`/`Cmd`+`F` focuses the box, `Esc` clears it.
+4. Select one or more rows (or **Select all**, which applies to the rows currently listed), then
+   **Import selected**.
+5. Each row reports its outcome: imported (with the new DSH session id and Workspace), already imported,
    or the failure reason. The session catalog is refreshed, and the Workspace snapshot follows the
    Harness `workspace.follow` stream, so new rows appear without a page reload.
 
 Sessions that are already imported are skipped by identity, not by title, so running the import twice
-never duplicates a conversation.
+never duplicates a conversation. The search runs on the Host's scan cache, so it covers every candidate
+of the last scan — including candidates beyond the page the client received when a scan was truncated —
+without touching a foreign store again.
 
 ### From scripts and other tools
 
@@ -143,6 +151,7 @@ scan):
 |---|---|---|
 | `/session-import/sources` | `GET` | Adapter inventory: id, title, availability, roots |
 | `/session-import/scan` | `POST` | Scan foreign stores; body `{}` or `{ "adapterIds": ["pi"] }` |
+| `/session-import/search` | `POST` | Search the last scan's candidates; body `{ "query": "d:\\code\\my-app", "limit": 200 }` |
 | `/session-import/import` | `POST` | Import selected candidates; body `{ "selections": ["<candidateKey>", …], "workspace": "auto" }` |
 | `/session-import/status` | `GET` | Config, in-flight flags, last scan and last import summaries |
 
@@ -256,6 +265,12 @@ filesystem path.
    canonicalizes their `cwd`, matches existing Workspaces and caches everything by an opaque key.
 2. **Select** — the dialog posts opaque candidate keys back. The import route resolves them from that
    cache; request bodies never contain filesystem paths.
+   **Search** — the dialog's search box posts `{ "query": … }` to `/session-import/search`, which filters
+   the cached candidates in memory. Title/model/harness text matches case-insensitively (every word must
+   match), a path-shaped query is matched as one phrase against the working directory, and results are
+   ranked exact folder → nested folder → substring. The client also filters locally, instantly and as a
+   fallback when an older Host has no search route; the Host answer is what makes results complete when
+   the scan page was truncated. No adapter, store or filesystem is touched by a search.
 3. **Convert** — `import/events.js` synthesizes a v4 event log from the normalized transcript: one turn
    per user message, one step per assistant response, `tool/call` + `tool/result` pairs, a protected
    empty `system/message` surface head (needed before the session can ever be resumed), a `session/title`
@@ -313,6 +328,9 @@ Workspace are always attached, regardless of age.
 
 Cross-harness import adds its own boundaries:
 
+- **Search covers metadata from the last scan, not conversation content.** It matches title, working
+  directory, model, harness and store label of the candidates in the scan cache; it never reads a
+  transcript, and a session created after the last scan needs a **Rescan** before it can be found.
 - **A scan replays each foreign session log.** For VS Code Copilot that is the whole append-only log, so a
   scan of a large store costs one sequential pass over the store, and a single very long session may
   transiently use a few hundred MB of memory. Files above 256 MB are skipped rather than replayed.
@@ -364,7 +382,7 @@ Cross-harness import adds its own boundaries:
 | [`import/registry.js`](import/registry.js) | Adapter scanning, candidate cache, Workspace hints |
 | [`import/adapters/`](import/adapters/) | Adapter contract plus the shipped `pi` and `copilot` adapters |
 | [`client.js`](client.js) | Browser plugin: sidebar actions (sync + import dialog), locale dictionaries |
-| [`test/`](test/) | Self-contained event-builder and import-orchestrator tests |
+| [`test/`](test/) | Self-contained event-builder, import-orchestrator and search tests |
 | [`cordis.patch.yml`](cordis.patch.yml) | Loader row and default config |
 | [`locale/en.json`](locale/en.json), [`locale/zh.json`](locale/zh.json) | Plugin-manager title and description |
 | [`icon.svg`](icon.svg) | Original plugin icon |

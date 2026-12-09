@@ -2,6 +2,39 @@
 
 All notable changes to this project are documented here.
 
+## 0.4.0 — 2026-12-09
+
+Search inside the import dialog.
+
+### Added
+
+- **Search box in the import dialog.** Filter detected sessions by title, working directory, model,
+  harness or store label; several space-separated words must all match, case-insensitively.
+- **Path search.** A path-shaped query (`D:\code\my-app`, `~/code/app`, `/srv/app`) is matched as one
+  phrase against the candidates' working directories — spaces in folder names included — so typing a
+  folder lists the conversations held under it. Results rank exact folder, then nested folder, then a
+  loose substring; the row header shows `matched / total` and a **Path** chip marks path mode.
+- **Host route `POST /session-import/search`.** The host filters the scan cache in memory, so matches
+  are complete even when the scan page the client received was truncated, and no adapter or foreign
+  store is touched. Body `{ "query": "…", "limit": 200 }`, response `{ ok, search: { query, terms,
+  candidateCount, matchedCount, candidates, truncated } }`.
+- **Resilient client search.** Local filtering answers instantly and takes over when an older host has
+  no search route; a debounced, abortable request reconciles with the complete host answer.
+- **Keyboard and a11y affordances.** `Ctrl`/`Cmd`+`F` focuses the search box, `Esc` clears a non-empty
+  query before the modal closes, the match count is a live region, and both empty states are distinct
+  ("no external sessions" vs "no sessions match this search").
+- **Select all follows the filter.** With a query active, **Select all** selects the rows currently
+  listed, not sessions the filter hid.
+- **Tests**: `test/import-search.test.mjs` covers match semantics, path matching and ranking, phrase
+  handling for folders with spaces, page limits, request validation, and the status surface.
+
+### Changed
+
+- `GET /session-import/status` now also reports `candidateCount` (the searchable universe of the last
+  scan).
+- README/README.zh document the search box, the new route, and the boundary that search covers scanned
+  metadata only — a session created after the last scan needs a rescan first.
+
 ## 0.3.1 — 2026-11-12
 
 Scan clean-up and documentation accuracy.

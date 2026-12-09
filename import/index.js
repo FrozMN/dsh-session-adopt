@@ -176,6 +176,16 @@ export class SessionImportService {
   }
 
   /**
+   * Search the candidates of the last scan without touching any foreign store.
+   * @param {{ query?: unknown, limit?: unknown }} [request] query and page size.
+   * @returns {object} search summary.
+   * @throws {ImportError} when the request is unusable.
+   */
+  search(request) {
+    return this.#registry.search(request ?? {})
+  }
+
+  /**
    * Status surface for tooling and the client dialog.
    * @returns {object} status payload.
    */
@@ -185,6 +195,7 @@ export class SessionImportService {
       maxMessages: Number.isFinite(this.#options.maxMessages) ? Math.trunc(this.#options.maxMessages) : DEFAULT_MAX_MESSAGES,
       scanning: this.#registry.scanning,
       importing: this.#importing,
+      candidateCount: this.#registry.candidateCount,
       lastScan: this.#registry.lastScan,
       lastImport: this.#lastImport,
     }

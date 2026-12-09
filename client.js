@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
     const STATUS_ROUTE = 'session-adopt/status'
     const IMPORT_SOURCES_ROUTE = 'session-import/sources'
     const IMPORT_SCAN_ROUTE = 'session-import/scan'
+    const IMPORT_SEARCH_ROUTE = 'session-import/search'
     const IMPORT_IMPORT_ROUTE = 'session-import/import'
     const IMPORT_STATUS_ROUTE = 'session-import/status'
 
@@ -82,6 +83,21 @@ window.__ModuleLoader__.load({
       'import.summary': 'Found {count} session(s) from {harnesses} harness(es)',
       'import.summary.truncated': 'Showing the first {shown} of {total}.',
       'import.partial': '{count} harness(es) reported errors during the scan.',
+      'import.search.label': 'Search sessions',
+      'import.search.placeholder': 'Search title or path…',
+      'import.search.hint':
+        'Type part of a title, or a folder such as D:\\code\\my-app, to list the sessions held under that folder.',
+      'import.search.clear': 'Clear search',
+      'import.search.count': '{matched} of {total}',
+      'import.search.countAll': '{total} session(s)',
+      'import.search.status': 'Searching…',
+      'import.search.pathMode': 'Path',
+      'import.search.pathHint': 'Matches sessions under this folder',
+      'import.search.empty.title': 'No sessions match this search',
+      'import.search.empty.hint': 'Try another word, or a folder path such as D:\\code\\my-app.',
+      'import.search.truncated': 'Showing the first {shown} of {matched} matches.',
+      'import.search.offline': 'Live search is unavailable; filtering the loaded list instead.',
+      'import.search.shortcut': 'Press Ctrl+F to search',
       'import.selectAll': 'Select all',
       'import.clear': 'Clear',
       'import.selected': '{count} selected',
@@ -147,6 +163,20 @@ window.__ModuleLoader__.load({
       'import.summary': '在 {harnesses} 个工具中找到 {count} 个会话',
       'import.summary.truncated': '仅显示前 {shown} 个，共 {total} 个。',
       'import.partial': '扫描期间有 {count} 个工具报告了错误。',
+      'import.search.label': '搜索会话',
+      'import.search.placeholder': '搜索标题或路径…',
+      'import.search.hint': '可输入标题的一部分，或直接输入文件夹路径（例如 D:\\code\\my-app），列出该文件夹下的会话。',
+      'import.search.clear': '清除搜索',
+      'import.search.count': '{matched} / {total}',
+      'import.search.countAll': '共 {total} 个会话',
+      'import.search.status': '正在搜索…',
+      'import.search.pathMode': '路径',
+      'import.search.pathHint': '匹配该文件夹下的会话',
+      'import.search.empty.title': '没有匹配的会话',
+      'import.search.empty.hint': '换个关键词，或输入文件夹路径，例如 D:\\code\\my-app。',
+      'import.search.truncated': '仅显示前 {shown} 个，共 {matched} 个匹配。',
+      'import.search.offline': '实时搜索不可用，改为在已加载列表中筛选。',
+      'import.search.shortcut': '按 Ctrl+F 搜索',
       'import.selectAll': '全选',
       'import.clear': '清除',
       'import.selected': '已选 {count} 个',
@@ -270,6 +300,18 @@ window.__ModuleLoader__.load({
 .wss-empty-title{margin:0;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}
 .wss-empty-hint{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);max-width:440px}
 .wss-note{font-size:11px;line-height:18px;color:var(--dsw-alias-label-caption)}
+.wss-search{display:flex;align-items:center;gap:8px;min-width:0;height:34px;padding:0 8px 0 10px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary)}
+.wss-search:focus-within{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 1px var(--dsw-alias-state-business-primary)}
+.wss-search-icon{flex:none;display:block;color:var(--dsw-alias-label-tertiary)}
+.wss-search-input{flex:1;min-width:0;height:100%;padding:0;border:none;background:transparent;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:20px;outline:none}
+.wss-search-input::placeholder{color:var(--dsw-alias-label-caption)}
+.wss-search-input::-webkit-search-cancel-button{display:none}
+.wss-search-mode{flex:none;height:18px;padding:0 6px;border-radius:var(--dsw-radius-xs,4px);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-secondary);font-size:11px;line-height:18px}
+.wss-search-clear{width:22px;height:22px;border-radius:var(--dsw-radius-xs,4px)}
+.wss-search-count{flex:none;font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}
+@keyframes wss-pulse{0%,100%{opacity:1}50%{opacity:.45}}
+.wss-search-count[data-busy]{animation:wss-pulse 1.2s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.wss-search-count[data-busy]{animation:none}}
 @media (max-width:767px){.wss-overlay{padding:0}.wss-dialog{max-height:100vh;height:100%;width:100%;border-radius:0}}
 `
 
@@ -373,6 +415,27 @@ window.__ModuleLoader__.load({
         },
         h('path', { d: 'M6 6l12 12' }),
         h('path', { d: 'M18 6 6 18' }),
+      )
+    }
+
+    /** Inline SVG magnifier glyph for the import search box. */
+    function SearchIcon({ size }) {
+      return h(
+        'svg',
+        {
+          className: 'wss-icon',
+          viewBox: '0 0 24 24',
+          width: size,
+          height: size,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.9,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+        },
+        h('circle', { cx: 11, cy: 11, r: 6.5 }),
+        h('path', { d: 'm16 16 4.5 4.5' }),
       )
     }
 
@@ -1051,6 +1114,62 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Fold text exactly like the Host search does, so the local fallback and the
+     * server-side search rank and match the same way.
+     * @param {unknown} value text to fold.
+     * @returns {string} lowercase text with `/` separators and single spaces.
+     */
+    function foldForSearch(value) {
+      if (typeof value !== 'string' || value === '') return ''
+      return value.normalize('NFKC').toLowerCase().replace(/\\/gu, '/').replace(/\s+/gu, ' ').trim()
+    }
+
+    /**
+     * Whether a query reads as a folder path rather than free text.
+     * @param {string} query raw query.
+     * @returns {boolean} true for path-shaped input.
+     */
+    function looksLikePathQuery(query) {
+      return /[\\/]/u.test(query) || /^[a-z]:/iu.test(query)
+    }
+
+    /**
+     * Split a query into match terms; a path stays one phrase so folders with
+     * spaces keep working.
+     * @param {string} query raw query.
+     * @returns {string[]} match terms.
+     */
+    function localSearchTerms(query) {
+      const trimmed = query.trim()
+      if (trimmed === '') return []
+      return looksLikePathQuery(trimmed) ? [trimmed.replace(/[\\/]+$/u, '')] : trimmed.split(/\s+/u)
+    }
+
+    /**
+     * Whether one candidate matches every term; mirrors the Host matcher over
+     * the fields a candidate row carries.
+     * @param {object} candidate candidate row.
+     * @param {readonly string[]} terms match terms.
+     * @returns {boolean} true when every term matches.
+     */
+    function matchesLocalQuery(candidate, terms) {
+      if (terms.length === 0) return true
+      const haystacks = [
+        foldForSearch(candidate.title),
+        foldForSearch(candidate.cwd),
+        foldForSearch(candidate.model),
+        foldForSearch(candidate.sourceLabel),
+        foldForSearch(candidate.harness),
+        foldForSearch(candidate.harnessTitle?.en),
+        foldForSearch(candidate.harnessTitle?.zh),
+      ]
+      return terms.every((term) => {
+        const needle = foldForSearch(term)
+        return needle !== '' && haystacks.some((value) => value !== '' && value.includes(needle))
+      })
+    }
+
+    /**
      * The import modal: portalled dialog layer with header, body states, footer.
      * All data and callbacks are owned by {@link ImportAction}; this component
      * only renders and manages modal focus behavior.
@@ -1078,6 +1197,13 @@ window.__ModuleLoader__.load({
         notice,
         lang,
         t,
+        query,
+        onQueryChange,
+        searching,
+        searchFailed,
+        matchedCount,
+        totalCount,
+        searchTruncated,
         onClose,
         onRetry,
         onRescan,
@@ -1089,13 +1215,55 @@ window.__ModuleLoader__.load({
       } = props
       const titleId = React.useId()
       const panelRef = React.useRef(null)
+      const searchRef = React.useRef(null)
       useModalBehavior(panelRef, onClose, returnFocusRef)
       const now = Date.now()
       const busy = scanning || importing
       const ready = phase === 'ready'
       const initialLoading = phase === 'loading'
-      const summaryCount = Number.isFinite(scan?.candidateCount) ? scan.candidateCount : candidates.length
-      const harnessCount = new Set(candidates.map((candidate) => String(candidate.harness ?? ''))).size
+      const searchingQuery = typeof query === 'string' && query.trim() !== ''
+      const pathMode = searchingQuery && looksLikePathQuery(query.trim())
+
+      // Ctrl/Cmd+F focuses the search box, the way a filter field works in every
+      // other list UI; Escape clearing is handled in the capture phase below so a
+      // non-empty query is cleared before the modal layer closes the dialog.
+      React.useEffect(() => {
+        const panel = panelRef.current
+        if (panel === null) return undefined
+        const onKeyDown = (event) => {
+          if (event.defaultPrevented || event.altKey) return
+          if (event.key.toLowerCase() !== 'f' || (!event.ctrlKey && !event.metaKey)) return
+          const input = searchRef.current
+          if (input === null || typeof input.focus !== 'function') return
+          event.preventDefault()
+          input.focus()
+          if (typeof input.select === 'function') input.select()
+        }
+        panel.addEventListener('keydown', onKeyDown, true)
+        return () => panel.removeEventListener('keydown', onKeyDown, true)
+      }, [])
+
+      React.useEffect(() => {
+        const panel = panelRef.current
+        if (panel === null || !searchingQuery) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return
+          const target = event.target
+          if (target === null || typeof target.closest !== 'function') return
+          if (target.closest('[data-import-search]') === null) return
+          event.preventDefault()
+          event.stopPropagation()
+          onQueryChange('')
+        }
+        panel.addEventListener('keydown', onKeyDown, true)
+        return () => panel.removeEventListener('keydown', onKeyDown, true)
+      }, [searchingQuery, onQueryChange])
+
+      // The header line always describes the scan itself; the search row reports
+      // the scanned-candidates subset, so a filter never rewrites the totals.
+      const scanCandidates = Array.isArray(scan?.candidates) ? scan.candidates : candidates
+      const summaryCount = Number.isFinite(scan?.candidateCount) ? scan.candidateCount : scanCandidates.length
+      const harnessCount = new Set(scanCandidates.map((candidate) => String(candidate.harness ?? ''))).size
       const partialErrors = Array.isArray(scan?.errors) ? scan.errors : []
       const truncated = scan?.truncated === true
       const banners = []
@@ -1186,15 +1354,91 @@ window.__ModuleLoader__.load({
             ),
           )
         : null
+      const searchRow = ready
+        ? h(
+            'div',
+            { className: 'wss-search' },
+            h('span', { className: 'wss-search-icon', 'aria-hidden': true }, h(SearchIcon, { size: 14 })),
+            h('input', {
+              ref: searchRef,
+              type: 'search',
+              className: 'wss-search-input',
+              'data-import-search': 'true',
+              value: query,
+              placeholder: t('import.search.placeholder'),
+              'aria-label': t('import.search.label'),
+              title: `${t('import.search.hint')} · ${t('import.search.shortcut')}`,
+              autoComplete: 'off',
+              spellCheck: false,
+              onChange: (event) => onQueryChange(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Escape' && searchingQuery) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  onQueryChange('')
+                  return
+                }
+                if (event.key === 'Enter') event.preventDefault()
+              },
+            }),
+            pathMode
+              ? h('span', { className: 'wss-search-mode', title: t('import.search.pathHint') }, t('import.search.pathMode'))
+              : null,
+            searchingQuery
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'wss-icon-btn wss-search-clear',
+                    onClick: () => {
+                      onQueryChange('')
+                      if (searchRef.current !== null) searchRef.current.focus()
+                    },
+                    'aria-label': t('import.search.clear'),
+                    title: t('import.search.clear'),
+                  },
+                  h(CloseIcon, { size: 12 }),
+                )
+              : null,
+            h(
+              'span',
+              { className: 'wss-search-count', 'data-busy': searching || undefined, role: 'status', 'aria-live': 'polite' },
+              searching
+                ? t('import.search.status')
+                : searchingQuery
+                  ? t('import.search.count', { matched: matchedCount, total: totalCount })
+                  : t('import.search.countAll', { total: totalCount }),
+            ),
+          )
+        : null
+      const searchNotes = ready
+        ? [
+            searchingQuery && searchFailed
+              ? h('p', { key: 'offline', className: 'wss-note', role: 'status' }, t('import.search.offline'))
+              : null,
+            searchingQuery && searchTruncated
+              ? h('p', { key: 'truncated', className: 'wss-note' }, t('import.search.truncated', { shown: candidates.length, matched: matchedCount }))
+              : null,
+          ].filter((node) => node !== null)
+        : []
+      const emptyBlock = searchingQuery
+        ? h(
+            'div',
+            { className: 'wss-empty' },
+            h('span', { className: 'wss-empty-icon', 'aria-hidden': true }, h(SearchIcon, { size: 26 })),
+            h('p', { className: 'wss-empty-title' }, t('import.search.empty.title')),
+            h('p', { className: 'wss-empty-hint' }, t('import.search.empty.hint')),
+          )
+        : h(
+            'div',
+            { className: 'wss-empty' },
+            h('span', { className: 'wss-empty-icon', 'aria-hidden': true }, h(ImportIcon, { size: 28 })),
+            h('p', { className: 'wss-empty-title' }, t('import.empty.title')),
+            h('p', { className: 'wss-empty-hint' }, t('import.empty.hint')),
+          )
       const list = ready
         ? candidates.length === 0
-          ? h(
-              'div',
-              { className: 'wss-empty' },
-              h('span', { className: 'wss-empty-icon', 'aria-hidden': true }, h(ImportIcon, { size: 28 })),
-              h('p', { className: 'wss-empty-title' }, t('import.empty.title')),
-              h('p', { className: 'wss-empty-hint' }, t('import.empty.hint')),
-            )
+          ? emptyBlock
           : h(
               'ul',
               { className: 'wss-list', 'aria-label': t('import.listLabel') },
@@ -1301,11 +1545,13 @@ window.__ModuleLoader__.load({
               adaptersLine,
               loadingBlock,
               toolbar,
+              searchRow,
+              searchNotes,
               truncated
                 ? h(
                     'p',
                     { className: 'wss-note' },
-                    t('import.summary.truncated', { shown: candidates.length, total: summaryCount }),
+                    t('import.summary.truncated', { shown: scanCandidates.length, total: summaryCount }),
                   )
                 : null,
               partialErrors.length > 0
@@ -1419,6 +1665,10 @@ window.__ModuleLoader__.load({
       const [outcomes, setOutcomes] = React.useState({})
       const [catalogFailed, setCatalogFailed] = React.useState(false)
       const [notice, setNotice] = React.useState('')
+      const [query, setQuery] = React.useState('')
+      const [searchResult, setSearchResult] = React.useState(null)
+      const [searching, setSearching] = React.useState(false)
+      const [searchFailed, setSearchFailed] = React.useState(false)
 
       const requestRef = React.useRef(null)
       const triggerRef = React.useRef(null)
@@ -1442,6 +1692,65 @@ window.__ModuleLoader__.load({
           abortRequest()
         }
       }, [abortRequest])
+
+      // Closing the dialog resets the search so the next open starts clean.
+      React.useEffect(() => {
+        if (open) return
+        setQuery('')
+        setSearchResult(null)
+        setSearchFailed(false)
+        setSearching(false)
+      }, [open])
+
+      /**
+       * Query the Host for matches across the whole scan cache, debounced and
+       * abortable. The Host answers from the candidates it already scanned, so
+       * this is an in-memory filter, but it also sees candidates beyond the page
+       * the client holds. An older Host without the route degrades to the local
+       * filter (`searchFailed`), never to an empty list.
+       */
+      React.useEffect(() => {
+        if (!open || phase !== 'ready') return undefined
+        const trimmed = query.trim()
+        if (trimmed === '') {
+          setSearchResult(null)
+          setSearchFailed(false)
+          setSearching(false)
+          return undefined
+        }
+        const controller = new AbortController()
+        setSearching(true)
+        const timer = setTimeout(() => {
+          requestJson(IMPORT_SEARCH_ROUTE, { method: 'POST', body: { query: trimmed }, signal: controller.signal })
+            .then((payload) => {
+              if (controller.signal.aborted) return
+              const search = payload?.search
+              if (search === null || typeof search !== 'object' || !Array.isArray(search.candidates)) {
+                throw new ImportRequestError(200, 'invalid-response', '')
+              }
+              setSearchResult({
+                candidates: search.candidates,
+                matchedCount: Number.isFinite(search.matchedCount) ? search.matchedCount : search.candidates.length,
+                totalCount: Number.isFinite(search.candidateCount) ? search.candidateCount : search.candidates.length,
+                truncated: search.truncated === true,
+              })
+              setSearchFailed(false)
+            })
+            .catch((failure) => {
+              if (isAbortError(failure) || controller.signal.aborted) return
+              // Route missing (older Host) or a transport failure: filter locally.
+              setSearchResult(null)
+              setSearchFailed(true)
+            })
+            .finally(() => {
+              if (!controller.signal.aborted) setSearching(false)
+            })
+        }, 120)
+        return () => {
+          clearTimeout(timer)
+          controller.abort()
+        }
+      }, [open, phase, query, scan])
 
       /**
        * Load adapter availability + run one scan. Re-entrant calls share the
@@ -1600,12 +1909,9 @@ window.__ModuleLoader__.load({
       /** Import every selected candidate through the Host route. */
       const runImport = React.useCallback(async () => {
         if (importingRef.current) return
-        const candidates = Array.isArray(scan?.candidates) ? scan.candidates : []
-        const importable = new Set(
-          candidates.filter((candidate) => candidate.importable !== false).map((candidate) => candidate.key),
-        )
+        // Only rows the user could see are selectable, and a rescan prunes stale
+        // keys, so the outcome is the only thing that can block a selection.
         const keys = selected.filter((key) => {
-          if (!importable.has(key)) return false
           const outcome = outcomes[key]
           return outcome === undefined || outcome.status === 'error'
         })
@@ -1629,7 +1935,7 @@ window.__ModuleLoader__.load({
           importingRef.current = false
           if (mountedRef.current) setImporting(false)
         }
-      }, [applyResult, outcomes, scan, selected, t])
+      }, [applyResult, outcomes, selected, t])
 
       /** Toggle one candidate checkbox. */
       const toggleCandidate = React.useCallback((key, checked) => {
@@ -1640,7 +1946,30 @@ window.__ModuleLoader__.load({
         })
       }, [])
 
-      const candidates = Array.isArray(scan?.candidates) ? scan.candidates : []
+      const allCandidates = Array.isArray(scan?.candidates) ? scan.candidates : []
+      const trimmedQuery = query.trim()
+      /** Local matches, used instantly and as the fallback when the Host route is absent. */
+      const localMatches = React.useMemo(
+        () => (trimmedQuery === ''
+          ? []
+          : allCandidates.filter((candidate) => matchesLocalQuery(candidate, localSearchTerms(trimmedQuery)))),
+        [allCandidates, trimmedQuery],
+      )
+      // While a new Host answer is in flight the rows follow the local filter, so
+      // the list always matches what is typed; the complete Host answer takes
+      // over as soon as it lands.
+      const useHostSearch = searchResult !== null && !searching
+      const candidates = trimmedQuery === ''
+        ? allCandidates
+        : useHostSearch
+          ? searchResult.candidates
+          : localMatches
+      const matchedCount = trimmedQuery === ''
+        ? allCandidates.length
+        : useHostSearch
+          ? searchResult.matchedCount
+          : localMatches.length
+      const totalCount = Number.isFinite(scan?.candidateCount) ? scan.candidateCount : allCandidates.length
       const adapters = Array.isArray(scan?.adapters)
         ? scan.adapters
         : Array.isArray(sources?.adapters)
@@ -1675,6 +2004,13 @@ window.__ModuleLoader__.load({
             notice,
             lang,
             t,
+            query,
+            onQueryChange: setQuery,
+            searching,
+            searchFailed,
+            matchedCount,
+            totalCount,
+            searchTruncated: useHostSearch && searchResult.truncated === true,
             onClose: closeDialog,
             onRetry: () => {
               load().catch(() => {})

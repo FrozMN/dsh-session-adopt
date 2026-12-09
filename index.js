@@ -50,6 +50,7 @@ const SCAN_PATH = '/session-adopt/scan'
 const STATUS_PATH = '/session-adopt/status'
 const IMPORT_SOURCES_PATH = '/session-import/sources'
 const IMPORT_SCAN_PATH = '/session-import/scan'
+const IMPORT_SEARCH_PATH = '/session-import/search'
 const IMPORT_IMPORT_PATH = '/session-import/import'
 const IMPORT_STATUS_PATH = '/session-import/status'
 const MAX_BODY_BYTES = 16 * 1024
@@ -669,6 +670,41 @@ export function apply(ctx, config) {
       },
     }),
     `session-adopt: POST ${IMPORT_SCAN_PATH}`,
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: IMPORT_SEARCH_PATH,
+      handler: async (req, res) => {
+        if (rejected(req, res)) return
+        if (req.method !== 'POST') {
+          sendMethodNotAllowed(res, 'POST')
+          return
+        }
+        if (!options.importEnabled) {
+          sendJson(res, 503, { ok: false, error: { code: 'disabled', message: 'cross-harness session import is disabled' } })
+          return
+        }
+        const body = await readJsonBody(req, res)
+        if (body === undefined) return
+        if (body !== null && typeof body === 'object' && body.query !== undefined && typeof body.query !== 'string') {
+          sendJson(res, 400, { ok: false, error: { code: 'invalid-request', message: 'query must be a string when present' } })
+          return
+        }
+        try {
+          const service = await importService()
+          const search = service.search({
+            query: typeof body?.query === 'string' ? body.query : '',
+            limit: body?.limit,
+          })
+          sendJson(res, 200, { ok: true, search })
+        } catch (error) {
+          sendImportError(res, error)
+        }
+      },
+    }),
+    `session-adopt: POST ${IMPORT_SEARCH_PATH}`,
   )
 
   ctx.effect(
