@@ -62,7 +62,7 @@ const LIST_CONCURRENCY = 16
 export const name = 'session-adopt'
 
 /** Services this Host half needs before it can observe sessions and attach them. */
-export const inject = ['webServer', 'connection', 'sessionPersistence', 'workspaceRegistry', 'sessions']
+export const inject = ['webServer', 'sessionPersistence', 'workspaceRegistry', 'sessionData']
 
 /**
  * Read one positive duration from configuration, clamped to a usable minimum.
@@ -527,26 +527,12 @@ export function apply(ctx, config) {
     return operation
   }
 
-  /**
-   * Reject an untrusted or unauthenticated request.
-   * @param {import('node:http').IncomingMessage} req request.
-   * @param {import('node:http').ServerResponse} res response.
-   * @returns {boolean} whether the request was answered already.
-   */
-  const rejected = (req, res) => {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection === undefined) return false
-    res.statusCode = rejection
-    res.end()
-    return true
-  }
-
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
       path: SCAN_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'POST') {
           sendMethodNotAllowed(res, 'POST')
           return
@@ -588,8 +574,8 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: STATUS_PATH,
+      auth: 'required',
       handler: (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'GET') {
           sendMethodNotAllowed(res, 'GET')
           return
@@ -617,8 +603,8 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: IMPORT_SOURCES_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'GET') {
           sendMethodNotAllowed(res, 'GET')
           return
@@ -642,8 +628,8 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: IMPORT_SCAN_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'POST') {
           sendMethodNotAllowed(res, 'POST')
           return
@@ -676,8 +662,8 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: IMPORT_SEARCH_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'POST') {
           sendMethodNotAllowed(res, 'POST')
           return
@@ -711,8 +697,8 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: IMPORT_IMPORT_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'POST') {
           sendMethodNotAllowed(res, 'POST')
           return
@@ -739,8 +725,8 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: IMPORT_STATUS_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (rejected(req, res)) return
         if (req.method !== 'GET') {
           sendMethodNotAllowed(res, 'GET')
           return

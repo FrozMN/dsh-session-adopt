@@ -28,7 +28,8 @@ This plugin closes that gap at runtime:
 2. Resolve each session's `cwd` to a canonical path and match it to a Workspace.
 3. Attach the session with `workspace.attachSession()`.
 4. Let the existing `workspace.follow` stream update the sidebar.
-5. Refresh the client catalog with `ctx.sessions.refresh()` so the rows are visible immediately.
+5. On clients that expose the legacy `ctx.sessions.refresh()`, refresh the catalog so the rows are
+   visible immediately; current clients receive the Workspace change through `workspace.follow`.
 
 ## Features
 
@@ -51,10 +52,11 @@ This plugin closes that gap at runtime:
 
 ## Requirements
 
+- DeepSeek Harness 0.3.0-rc.2 or newer.
 - A DeepSeek Harness Web or Desktop profile that mounts the Workspace plugin and the Web sidebar.
 - Session persistence (the shipped JSONL backend is fine).
 - No npm dependencies; the plugin only uses Node built-ins and the Harness services listed in
-  [`index.js`](index.js) (`webServer`, `connection`, `sessionPersistence`, `workspaceRegistry`, `sessions`).
+  [`index.js`](index.js) (`webServer`, `sessionPersistence`, `workspaceRegistry`, `sessionData`).
 - For cross-harness import: a readable foreign session store on the same machine. The shipped adapters
   support pi (`~/.pi/agent/sessions`, or the `PI_CODING_AGENT_SESSION_DIR` /
   `PI_CODING_AGENT_DIR` overrides) and GitHub Copilot Chat in VS Code (the VS Code `workspaceStorage`
@@ -238,8 +240,8 @@ exact paths on the Host web server, so their names do not change with the loader
 - The scan is serialized and reports `attachedCount`, `createdCount`, `deferredCount`,
   `skipCounts`, and bounded error details.
 
-Two exact HTTP routes are registered behind the composition's trust fence
-(`ctx.connection.requestRejection(req)` — Host/Origin validation plus the browser login cookie):
+Two exact HTTP routes are registered with the WebServer's required route auth
+(`auth: 'required'`), which validates Host/Origin and the browser login cookie before a handler runs:
 
 | Route | Method | Purpose |
 |---|---|---|
@@ -252,7 +254,8 @@ filesystem path.
 ### Client half
 
 - [`client.js`](client.js) is a lazy browser module that registers the sidebar action.
-- It calls the Host route, then `ctx.sessions.refresh()` to re-read the session catalog.
+- It calls the Host route; when the client exposes the legacy `ctx.sessions.refresh()`, it also re-reads
+  the session catalog. Current clients receive the Workspace change through `workspace.follow`.
 - It watches the Workspace snapshot delivered by `workspace.follow`. When a Workspace names a
   session the catalog does not know yet — the signature of a background scan — it refreshes the
   catalog once with a short loop guard.
@@ -276,16 +279,15 @@ filesystem path.
    empty `system/message` surface head (needed before the session can ever be resumed), a `session/title`
    event, and a `TOOL_OUTCOME_UNKNOWN` repair result for advertised tool calls whose foreign result never
    arrived.
-4. **Validate before writing** — the candidate log is run through the installed `Session` restore path
-   (`ctx.sessions.prepare()` with the generated seed), so a conversion that the running Harness would
-   refuse never reaches disk.
-5. **Persist** — the log is written through `ctx.sessionPersistence.create() / append() / flush()` with a
-   deterministic `session-<uuid5>` id derived from `(harness, foreign session id)`. That id is what makes
-   re-import idempotent without any sidecar ledger.
-6. **File** — the session's canonical `cwd` is matched against `ctx.workspaceRegistry.list()`; a missing
+4. **Validate and create** — the artifact is submitted to the current
+   `ctx.sessionData.create(header, { seed })`, which validates the header and seed and stores the
+   session. The deterministic `session-<uuid5>` id derives from `(harness, foreign session id)`, which
+   is what makes re-import idempotent without any sidecar ledger.
+5. **File** — the session's canonical `cwd` is matched against `ctx.workspaceRegistry.list()`; a missing
    Workspace is created on an explicit import, then `workspace.attachSession(id)` publishes the change
    through the normal Workspace follow stream.
-7. **Refresh** — the dialog calls the client session-catalog refresh after importing.
+6. **Refresh** — after importing, the dialog calls the legacy client session-catalog refresh when the
+   client exposes it; current clients receive the Workspace change through `workspace.follow`.
 
 Imported sessions are ordinary durable DSH sessions: they can be opened, renamed, and continued in the
 Harness (the resumed agent loop appends its own turn/step records and request headers).
@@ -299,14 +301,15 @@ Workspace are always attached, regardless of age.
 
 ## Security
 
-- Every route is same-origin and passes through the Harness `connection` trust fence before any
-  work runs; an unauthenticated request receives `401` and a cross-site one `403`.
+- Every route is same-origin and declares the WebServer's required route auth; DSH checks Host/Origin
+  and the browser login cookie before any handler runs. An unauthenticated request receives `401`
+  and a cross-site one `403`.
 - The plugin never reads foreign session content during discovery and never modifies a foreign session
   store; only an explicit import reads one foreign session and writes a **new native DSH session log**
-  through `ctx.sessionPersistence`. No filesystem path is ever accepted from a request.
-- The import routes use the same fence: `ctx.connection.requestRejection(req)` validates Host/Origin and
-  the browser login cookie before any work runs; request bodies are capped (16 KiB for scans, 64 KiB for
-  imports), must be `application/json`, and carry only adapter ids and opaque candidate keys.
+  through `ctx.sessionData`. No filesystem path is ever accepted from a request.
+- The import routes use the same required route auth (`auth: 'required'`); request bodies are capped
+  (16 KiB for scans, 64 KiB for imports), must be `application/json`, and carry only adapter ids and
+  opaque candidate keys.
 - Foreign session stores are opened read-only. A scan reads metadata only (header line, file stats); only
   an explicit import reads a transcript, converts it locally, and writes a *new* DSH session. No network
   request is made by the import path and no foreign file is ever rewritten.
@@ -348,12 +351,12 @@ Cross-harness import adds its own boundaries:
   routes the protected first system node is rewritten. Imported events are never rewritten. The same
   resume path may add another untagged `session/end-seed {}` at each later cold resume; these markers
   are harmless (only `{ inherited: true }` markers define fork cuts) and never reach the model.
-- **There is no delete/repair API for sessions.** The importer validates the complete artifact through
-  the Harness restore path before the first append and writes it as one append batch; a failure before
-  that append leaves nothing behind. Once appended the log is durable: an import that later proves
-  unreadable cannot be repaired in place — its session directory/Workspace membership must be removed
-  (or the session deleted by the user's tooling) before re-importing, because the deterministic id
-  makes a plain re-import skip as already-imported.
+- **There is no delete/repair API for sessions.** The importer creates the session through the current
+  `ctx.sessionData.create(header, { seed })`, which validates the header and seed and surfaces failures
+  per selection. Once created the log is durable: an import that later proves unreadable cannot be
+  repaired in place — its session directory/Workspace membership must be removed (or the session
+  deleted by the user's tooling) before re-importing, because the deterministic id makes a plain
+  re-import skip as already-imported.
 - **Foreign transcripts are normalized, not reproduced exactly.** Tool calls without a recorded result
   get a synthetic interrupted-result error (`TOOL_OUTCOME_UNKNOWN`); tool results without a preceding
   call are dropped (counted in stats); images are downgraded to text; imported assistant reasoning has
@@ -408,8 +411,8 @@ To test in a live profile, install the checkout as a local bundle
 (`plugin_manager install_bundle /absolute/path/to/checkout`). A directory install is linked into the
 profile, so after editing host code toggle the plugin row/bundle off and on (no app restart); client
 code is a browser module and a page refresh (or the harness client HMR frame) is enough when it changes.
-Before trusting a conversion, the importer validates the whole candidate log through the installed
-`Session` restore path, and the repository tests pin the event invariants.
+The importer creates the converted artifact through the current SessionData service, and the repository
+tests pin the event invariants.
 
 ## License
 

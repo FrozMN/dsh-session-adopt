@@ -26,7 +26,8 @@ DeepSeek Harness 的持久会话日志由所有客户端、所有进程共享。
 2. 把每个会话的 `cwd` 解析为规范路径，并匹配工作区；
 3. 调用 `workspace.attachSession()` 把会话归入工作区；
 4. 工作区变更通过现有的 `workspace.follow` 流更新侧边栏；
-5. 调用 `ctx.sessions.refresh()` 刷新客户端会话目录，让新行立即出现。
+5. 在客户端仍提供旧的 `ctx.sessions.refresh()` 时刷新会话目录；当前客户端通过
+   `workspace.follow` 接收工作区变更。
 
 ## 功能
 
@@ -47,9 +48,10 @@ DeepSeek Harness 的持久会话日志由所有客户端、所有进程共享。
 
 ## 前置条件
 
+- DeepSeek Harness 0.3.0-rc.2 或更新版本；
 - 使用 Web 或 Desktop profile，并且该组合挂载了 Workspace 插件和 Web 侧边栏；
 - 启用了会话持久化（随附的 JSONL 后端即可）；
-- 插件没有 npm 依赖，只使用 Node 内置模块和 [`index.js`](index.js) 中列出的 Harness 服务：`webServer`、`connection`、`sessionPersistence`、`workspaceRegistry`、`sessions`；
+- 插件没有 npm 依赖，只使用 Node 内置模块和 [`index.js`](index.js) 中列出的 Harness 服务：`webServer`、`sessionPersistence`、`workspaceRegistry`、`sessionData`；
 - 跨 Harness 导入还需要：本机存在可读取的外部会话存储。内置适配器支持 pi（默认 `~/.pi/agent/sessions`，可用 `PI_CODING_AGENT_SESSION_DIR` / `PI_CODING_AGENT_DIR` 覆盖）与 VS Code 中的 GitHub Copilot Chat（VS Code `workspaceStorage` 下的聊天会话存储，可用 `COPILOT_USER_DATA_DIR` / `VSCODE_USER_DATA_DIR` 覆盖）；其他 Harness 需要在 [`import/adapters/`](import/adapters/) 下提供适配器模块。
 
 ## 安装
@@ -185,7 +187,7 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 - 按创建时间从旧到新调用 `attachSession()`，让最新会话排在工作区最前；
 - 扫描串行执行，返回 `attachedCount`、`createdCount`、`deferredCount`、`skipCounts` 和有界错误信息。
 
-两个精确 HTTP 路由都经过组合的信任围栏（`ctx.connection.requestRejection(req)`：Host/Origin 校验 + 浏览器登录 Cookie）：
+两个精确 HTTP 路由都声明了 WebServer 的必需路由鉴权（`auth: 'required'`），在 handler 执行前完成 Host/Origin 与浏览器登录 Cookie 校验：
 
 | 路由 | 方法 | 用途 |
 |---|---|---|
@@ -197,7 +199,8 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 ### Client 侧
 
 - [`client.js`](client.js) 是懒加载的浏览器模块，注册侧边栏动作；
-- 先调用 Host 路由，再调用 `ctx.sessions.refresh()` 重建会话目录；
+- 先调用 Host 路由；客户端仍提供旧的 `ctx.sessions.refresh()` 时，再重建会话目录。当前客户端通过
+  `workspace.follow` 接收工作区变更；
 - 订阅 `workspace.follow` 推送的 Workspace 快照；当某个 Workspace 引用了目录中不存在的会话 id（后台扫描归置新会话的特征）时，带短防抖地刷新一次目录；
 - 所有可见文本通过 `ctx.locale` 注册 `en` / `zh` 词典。
 
@@ -207,10 +210,9 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 2. **选择**：弹窗回传不透明候选 key；导入路由只从该缓存解析，请求体不包含文件系统路径。
    **搜索**：搜索框把 `{ "query": … }` 发到 `/session-import/search`，由 Host 在内存中过滤缓存候选。标题/模型/工具文本按不区分大小写匹配（多个词需全部命中）；路径形态的查询作为整体短语与工作目录匹配，结果按「完全一致 → 子目录 → 包含」排序。客户端也会即时本地筛选，并在旧版 Host 没有搜索路由时作为兜底；Host 的返回保证扫描结果被截断时搜索仍然完整。搜索不会触碰适配器、外部存储或文件系统。
 3. **转换**：`import/events.js` 由规范化对话合成 v4 事件日志：每条用户消息一个 turn，每个 assistant 响应一个 step，`tool/call` 与 `tool/result` 成对出现；首个 surface 事件是受保护的空 `system/message`（否则会话首次恢复会不可读）；追加 `session/title`；对外部已宣告但没有结果的工具调用补一条 `TOOL_OUTCOME_UNKNOWN` 修复结果。
-4. **写入前校验**：候选日志先经过已安装 `Session` 的恢复路径（`ctx.sessions.prepare()` + 生成的 seed）校验，运行中的 Harness 会拒绝的转换永远不会落盘。
-5. **持久化**：通过 `ctx.sessionPersistence.create() / append() / flush()` 写入，会话 id 是由 `(harness, 外部会话 id)` 推导出的确定性 `session-<uuid5>`；这正是无需额外台账即可幂等导入的关键。
-6. **归置**：把会话规范 `cwd` 与 `ctx.workspaceRegistry.list()` 匹配；显式导入时缺失的工作区会被创建，然后 `workspace.attachSession(id)` 通过常规 Workspace follow 流发布变更。
-7. **刷新**：弹窗在导入完成后调用客户端会话目录刷新。
+4. **校验并创建**：候选产物交给当前 `ctx.sessionData.create(header, { seed })`，由该服务校验会话头部与 seed 并写入持久会话；会话 id 是由 `(harness, 外部会话 id)` 推导出的确定性 `session-<uuid5>`，这正是无需额外台账即可幂等导入的关键。
+5. **归置**：把会话规范 `cwd` 与 `ctx.workspaceRegistry.list()` 匹配；显式导入时缺失的工作区会被创建，然后 `workspace.attachSession(id)` 通过常规 Workspace follow 流发布变更。
+6. **刷新**：弹窗在导入完成后调用旧版客户端会话目录刷新（如可用）；当前客户端通过 `workspace.follow` 接收工作区变更。
 
 导入后的会话就是普通 DSH 持久会话：可以打开、重命名，也可以在 Harness 中继续对话（恢复后的 agent loop 会自行追加 turn/step 与 request header）。
 
@@ -220,9 +222,9 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 
 ## 安全
 
-- 所有路由仅限同源，并在执行任何工作前经过 Harness `connection` 信任围栏；未认证请求返回 `401`，跨站请求返回 `403`。
-- 发现阶段不读取外部会话内容，也绝不修改外部会话存储；只有显式导入才会读取一个外部会话，并通过 `ctx.sessionPersistence` 写出一份**新的 DSH 原生会话日志**。任何请求都不接受文件系统路径。
-- 导入路由同样经过该围栏：`ctx.connection.requestRejection(req)` 在执行前完成 Host/Origin 与浏览器登录 Cookie 校验；请求体有上限（扫描 16 KiB、导入 64 KiB），必须是 `application/json`，且只携带适配器 id 与不透明候选 key。
+- 所有路由仅限同源，并声明 WebServer 的必需路由鉴权；DSH 在执行 handler 前完成 Host/Origin 与浏览器登录 Cookie 校验。未认证请求返回 `401`，跨站请求返回 `403`。
+- 发现阶段不读取外部会话内容，也绝不修改外部会话存储；只有显式导入才会读取一个外部会话，并通过 `ctx.sessionData` 写出一份**新的 DSH 原生会话日志**。任何请求都不接受文件系统路径。
+- 导入路由使用同样的必需路由鉴权（`auth: 'required'`）；请求体有上限（扫描 16 KiB、导入 64 KiB），必须是 `application/json`，且只携带适配器 id 与不透明候选 key。
 - 外部会话存储以只读方式打开；扫描只读元数据（头部行、文件状态），只有显式导入才读取对话并在本地转换、写出新的 DSH 会话。导入路径不发起任何网络请求，也不改写任何外部文件。
 - 导入只写工作区成员关系和新创建的会话日志；失败信息逐项、有界，Host 日志不包含消息文本。
 - 插件没有 npm 依赖，安装不会执行第三方代码。
@@ -244,7 +246,7 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 - **无文件夹窗口**（`emptyWindowChatSessions`）中的 Copilot 会话没有工作目录，因此会被列出但无法选中导入。
 - **导入的是快照。** 外部会话只读取一次；之后外部 harness 追加的轮次不会同步。同一外部会话重复导入是幂等的（确定性 DSH id），会返回 `already-imported`；“刷新导入”属于后续能力。
 - **恢复（继续对话）导入会话会追加 Harness 事件。** 首次恢复会以写方式打开日志、写入恢复种子标记（未打标签的 `session/end-seed {}`）、记录当前模型/预设/权限/沙箱状态、开启下一轮，并记录当前 system prompt（`in-history` 路由追加在导入历史之后，其它路由重写受保护的首个 system 节点）。导入事件不会被改写。后续每次冷恢复可能再追加一个未打标签的 `session/end-seed {}`；这些标记无害（只有 `{ inherited: true }` 才定义 fork 切点），也不会进入模型上下文。
-- **Harness 没有删除/修复会话的 API。** 导入器会在首次 append 之前把完整产物走 Harness 恢复路径校验，并以单个批次写入；写入前的失败不会留下任何东西。一旦写入即为持久日志：若导入后来被证明不可读，无法原地修复——必须先删除该会话目录/工作区归属（或由用户工具删除会话）再重新导入，因为确定性 id 会让普通重导入按 `already-imported` 跳过。
+- **Harness 没有删除/修复会话的 API。** 导入器通过当前 `ctx.sessionData.create(header, { seed })` 创建会话：该服务校验头部与 seed，并逐项返回校验/写入失败。一旦创建即为持久日志：若导入后来被证明不可读，无法原地修复——必须先删除该会话目录/工作区归属（或由用户工具删除会话）再重新导入，因为确定性 id 会让普通重导入按 `already-imported` 跳过。
 - **外部记录是规范化转换，不是逐字复刻。** 没有结果的工具调用会补一条中断错误结果（`TOOL_OUTCOME_UNKNOWN`）；没有对应调用的孤立工具结果会被丢弃（计入统计）；图片降级为文本；导入的 assistant reasoning 不携带 provider replay 元数据——模型能看到内容，但对导入轮次的 provider 流/前缀重放只是尽力而为；当前 DSH 预设未定义的导入工具名会渲染成通用工具卡片。
 - **导入会话按当前 DSH 配置继续**：首次恢复使用默认 Agent 预设和当前默认模型（除非会话自带选择）；system prompt、可用工具、权限/沙箱策略均来自 Harness，而不是原 harness。
 - **导入时外部 `cwd` 必须可解析**（工作区匹配使用规范化路径）；工作目录已不存在的会话会被拒绝，而不会错误归入无关工作区。
@@ -283,8 +285,8 @@ node -e "for (const f of ['package.json','locale/en.json','locale/zh.json']) JSO
 在真实 profile 中测试时，把本目录作为本地 bundle 安装
 （`plugin_manager install_bundle /绝对路径`）。目录安装会以链接方式装入 profile，因此修改 Host 代码后
 只需把插件行/bundle 关开一次（无需重启应用）；客户端代码是浏览器模块，更新后刷新页面（或等待
-client HMR 帧）即可。导入器在信任任何转换之前会用已安装的 `Session` 恢复路径校验整份候选日志，
-仓库测试则固定事件不变量。
+client HMR 帧）即可。导入器通过当前 SessionData 服务创建转换产物，
+仓库测试固定事件不变量。
 
 ## 许可证
 

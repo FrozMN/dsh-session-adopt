@@ -2,13 +2,14 @@
  * Cross-harness import orchestration.
  *
  * Responsibilities, in order: scan foreign stores through the adapters, convert
- * one selected transcript into a validated native v4 session artifact, write it
- * through the persistence seam, and make sure a Workspace owns the result.
+ * one selected transcript into a validated native v4 session artifact, create
+ * it through the current SessionData service, and make sure a Workspace owns
+ * the result.
  *
  * Design constraints this module upholds:
  * - the browser selects opaque candidate keys only, never filesystem paths;
- * - every write is validated through the installed Session restore path before
- *   the durable log exists, so an invalid conversion cannot half-import;
+ * - every write goes through the current SessionData service, so validation
+ *   and storage follow the running Harness's own session path;
  * - imports are serialized inside the host process (one durable write path) and
  *   idempotent across runs via a deterministic session id;
  * - a failure never aborts the remaining selections.
@@ -317,7 +318,6 @@ export class SessionImportService {
       now: Date.now(),
       maxMessages: this.#maxMessages(),
     })
-    this.#validateArtifact(id, artifact)
     await this.#writeArtifact(artifact)
     const workspace = await resolver.resolve(workspaceChoice, cwd)
     const attached = await this.#attach(workspace, id)
@@ -337,39 +337,23 @@ export class SessionImportService {
   }
 
   /**
-   * Validate a candidate artifact through the installed Session restore path.
-   * @param {string} id target session id.
+   * Create and persist one artifact through the current SessionData service.
+   * The service validates the complete header and validates the seed before
+   * creating storage for it.
    * @param {{ header: object, events: object[] }} artifact candidate artifact.
-   * @throws {ImportError} when the harness would refuse the log.
-   */
-  #validateArtifact(id, artifact) {
-    try {
-      this.ctx.sessions.prepare(`session-adopt-probe-${id}`, {
-        seed: artifact.events,
-        meta: { createdAt: artifact.header.createdAt, cwd: artifact.header.cwd },
-      })
-    } catch (error) {
-      throw new ImportError('invalid-session', `converted session failed harness validation: ${messageOf(error)}`)
-    }
-  }
-
-  /**
-   * Write one validated artifact through the persistence seam.
-   * @param {{ header: object, events: object[] }} artifact validated artifact.
    * @returns {Promise<void>} completion after close.
-   * @throws {ImportError} when persistence rejects the write.
+   * @throws {ImportError} when validation or persistence rejects the write.
    */
   async #writeArtifact(artifact) {
-    let handle
+    let data
     try {
-      handle = await this.ctx.sessionPersistence.create(artifact.header)
-      await handle.append(artifact.events)
-      await handle.flush()
+      data = await this.ctx.sessionData.create(artifact.header, { seed: artifact.events })
+      await data.flush()
     } catch (error) {
-      await handle?.close?.().catch(() => {})
       throw new ImportError('persist-failed', `durable session write failed: ${messageOf(error)}`)
+    } finally {
+      await data?.close?.().catch(() => {})
     }
-    await handle.close()
   }
 
   /**

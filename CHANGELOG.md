@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here.
 
+## 0.4.1 — 2026-12-15
+
+DSH 0.3.0-rc.2 compatibility for the plugin's HTTP routes and session writes.
+
+### Fixed
+
+- **Import dialog and sync routes no longer fail with HTTP 400.** DSH 0.3 removed
+  `ctx.connection.requestRejection()`, which the plugin called at the top of all seven HTTP
+  routes, so every handler threw before it reached its own logic. Each route now declares
+  `auth: 'required'` and relies on the current WebServer admission flow for Host/Origin and
+  browser-session checks.
+- **Imported sessions are written through the current SessionData service.** The legacy
+  `ctx.sessions.prepare(id, { seed, meta })` call was removed from DSH; imports now use
+  `ctx.sessionData.create(header, { seed })`, which validates the header and seed and stores the
+  session. The Host half now injects `sessionData` instead of `connection` and `sessions`.
+
+### Changed
+
+- Requires DSH 0.3.0-rc.2 or newer (`engines.dsh`); the route-auth and SessionData APIs used here
+  are the current ones.
+- README/README.zh and the import-service tests describe the current route auth and session-write
+  paths.
+
 ## 0.4.0 — 2026-12-09
 
 Search inside the import dialog.

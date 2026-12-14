@@ -1,12 +1,12 @@
 /**
  * Self-contained tests for the import orchestrator.
  *
- * The host context is mocked with an in-memory persistence backend and a
+ * The host context is mocked with an in-memory SessionData create seam and a
  * minimal workspace registry. The mock deliberately mirrors the real services'
- * contract points this plugin depends on (existence check, single-writer create,
- * header cwd validation on attach) so the orchestration semantics — including
- * idempotency and per-selection error isolation — are pinned without a live
- * Harness.
+ * contract points this plugin depends on (existence check, SessionData seed
+ * validation, header cwd validation on attach) so the orchestration semantics
+ * — including idempotency and per-selection error isolation — are pinned
+ * without a live Harness.
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
@@ -37,40 +37,32 @@ function mockHost(options = {}) {
     async stat(id) {
       return stored.get(id)
     },
-    async create(header) {
+  }
+
+  const sessionData = {
+    async create(header, { seed } = {}) {
+      // Mirror the persisted SessionData provider: validate the header and
+      // seed shape, create storage, and return the writable data handle.
+      if (typeof header?.id !== 'string' || header.id === '') throw new Error('bad id')
       if (stored.has(header.id)) throw new Error('session already exists')
+      if (!Array.isArray(seed)) throw new Error('bad seed')
+      if (typeof header.cwd !== 'string' || !isAbsolute(header.cwd)) throw new Error('bad cwd')
+      seed.forEach((event, index) => {
+        if (event.seq !== index) throw new Error('non-contiguous seed')
+        if (event.type === 'user/message' && event.surfaceOp !== 'append') throw new Error('surface marker missing')
+      })
       const record = { header, events: [] }
       const fail = failing.has(header.id)
-      const handle = {
-        async append(events) {
-          if (fail) throw new Error('simulated disk failure')
-          for (const event of events) {
-            if (event.seq !== record.events.length) throw new Error(`seq gap: ${event.seq} != ${record.events.length}`)
-            record.events.push(event)
-          }
-        },
+      stored.set(header.id, record)
+      return {
         async flush() {
-          if (fail) throw new Error('simulated flush failure')
+          if (fail) throw new Error('simulated disk failure')
+          record.events = [...seed]
         },
         async close() {
           closedHandles += 1
         },
       }
-      stored.set(header.id, record)
-      return handle
-    },
-  }
-
-  const sessions = {
-    prepare(id, { seed, meta }) {
-      // Mirror the shape constraints the installed Session restore enforces.
-      if (typeof id !== 'string' || id === '') throw new Error('bad id')
-      if (!Array.isArray(seed)) throw new Error('bad seed')
-      if (typeof meta?.cwd !== 'string' || !isAbsolute(meta.cwd)) throw new Error('bad cwd')
-      seed.forEach((event, index) => {
-        if (event.seq !== index) throw new Error('non-contiguous seed')
-        if (event.type === 'user/message' && event.surfaceOp !== 'append') throw new Error('surface marker missing')
-      })
     },
   }
 
@@ -102,8 +94,8 @@ function mockHost(options = {}) {
   }
 
   const ctx = {
+    sessionData,
     sessionPersistence,
-    sessions,
     workspaceRegistry,
     logger: { info() {}, warn() {}, error() {} },
   }
