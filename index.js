@@ -17,6 +17,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { loadAdapters } from './import/adapters/index.js'
 import { SessionImportService } from './import/index.js'
 import { ImportError } from './import/registry.js'
+import { workspaceDirectories, workspaceDirectory } from './import/workspace.js'
 
 /** @typedef {'startup' | 'periodic' | 'manual' | 'focus'} ScanTrigger */
 
@@ -283,17 +284,23 @@ export function apply(ctx, config) {
     const snapshots = await ctx.sessionPersistence.list()
     const workspaces = ctx.workspaceRegistry.list()
 
-    /** @type {Map<string, import('@deepseek-ai/dsh-workspace').Workspace>} */
+    /** @type {Map<string, import('@deepseek-ai/dsh-workspace').Workspace>} first Workspace for each directory resource, in registry list order. */
     const workspaceByPath = new Map()
-    /** @type {Map<string, number>} newest observed activity per workspace path. */
-    const activityByPath = new Map()
+    /** @type {Map<string, number>} newest observed activity per Workspace id. DSH 0.4 allows several Workspaces to share a directory. */
+    const activityByWorkspaceId = new Map()
     /** @type {Set<string>} sessions already present on some workspace record. */
     const accounted = new Set()
 
     for (const workspace of workspaces) {
-      workspaceByPath.set(workspace.path, workspace)
+      const workspaceId = String(workspace.id)
+      // A DSH 0.4 default environment may contain several directories. Index
+      // every resource, but keep the first Workspace in display order when
+      // several Workspaces share any directory.
+      for (const directory of workspaceDirectories(ctx.workspaceRegistry, workspace)) {
+        if (!workspaceByPath.has(directory)) workspaceByPath.set(directory, workspace)
+      }
       const updatedAt = Date.parse(workspace.updatedAt)
-      activityByPath.set(workspace.path, Number.isFinite(updatedAt) ? updatedAt : 0)
+      activityByWorkspaceId.set(workspaceId, Number.isFinite(updatedAt) ? updatedAt : 0)
       for (const sessionId of workspace.sessionIds) accounted.add(String(sessionId))
     }
 
@@ -354,14 +361,19 @@ export function apply(ctx, config) {
       }
       const workspace = workspaceByPath.get(item.cwd)
       if (workspace === undefined) continue
-      activityByPath.set(workspace.path, Math.max(activityByPath.get(workspace.path) ?? 0, item.mtime))
+      const workspaceId = String(workspace.id)
+      activityByWorkspaceId.set(
+        workspaceId,
+        Math.max(activityByWorkspaceId.get(workspaceId) ?? 0, item.mtime),
+      )
     }
 
     /** Existing workspaces with recent session activity. */
-    const activePaths = new Set()
+    const activeWorkspaceIds = new Set()
     for (const workspace of workspaces) {
-      if (now - (activityByPath.get(workspace.path) ?? 0) <= options.activeWindowMs) {
-        activePaths.add(workspace.path)
+      const workspaceId = String(workspace.id)
+      if (now - (activityByWorkspaceId.get(workspaceId) ?? 0) <= options.activeWindowMs) {
+        activeWorkspaceIds.add(workspaceId)
       }
     }
 
@@ -407,7 +419,7 @@ export function apply(ctx, config) {
       const newest = Math.max(...group.map((item) => item.mtime))
       const active = existing === undefined
         ? now - newest <= options.activeWindowMs
-        : activePaths.has(existing.path)
+        : activeWorkspaceIds.has(String(existing.id))
       if (scope !== 'all' && !active) {
         deferredCount += group.length
         continue
@@ -430,12 +442,16 @@ export function apply(ctx, config) {
         }
         try {
           workspace = await ctx.workspaceRegistry.create(cwd)
-          workspaceByPath.set(cwd, workspace)
-          activityByPath.set(workspace.path, now)
+          for (const directory of workspaceDirectories(ctx.workspaceRegistry, workspace)) {
+            if (!workspaceByPath.has(directory)) workspaceByPath.set(directory, workspace)
+          }
+          const directory = workspaceDirectory(ctx.workspaceRegistry, workspace)
+          if (directory === undefined) throw new Error(`workspace "${workspace.title}" has no main directory`)
+          activityByWorkspaceId.set(String(workspace.id), now)
           created.push({
             workspaceId: String(workspace.id),
             title: workspace.title,
-            path: workspace.path,
+            path: directory,
           })
           ctx.logger.info(`session-adopt: created workspace "${workspace.title}" for ${cwd}`)
         } catch (error) {
@@ -446,6 +462,7 @@ export function apply(ctx, config) {
 
       // Oldest first: attachSession prepends, so the newest session ends first.
       const ordered = [...group].sort((left, right) => (left.header.createdAt ?? 0) - (right.header.createdAt ?? 0))
+      const directory = workspaceDirectory(ctx.workspaceRegistry, workspace)
       for (const item of ordered) {
         try {
           await workspace.attachSession(item.header.id)
@@ -453,7 +470,7 @@ export function apply(ctx, config) {
             sessionId: item.id,
             workspaceId: String(workspace.id),
             workspaceTitle: workspace.title,
-            path: workspace.path,
+            path: directory,
             createdAt: item.header.createdAt,
           })
           ctx.logger.info(`session-adopt: attached session "${item.id}" to workspace "${workspace.title}"`)
@@ -472,15 +489,15 @@ export function apply(ctx, config) {
       durationMs: finishedAt - startedAt,
       sessionCount: snapshots.length,
       unaccountedCount: unaccounted.size,
-      activeWorkspaceCount: activePaths.size,
+      activeWorkspaceCount: activeWorkspaceIds.size,
       activeWorkspaces: workspaces
-        .filter((workspace) => activePaths.has(workspace.path))
+        .filter((workspace) => activeWorkspaceIds.has(String(workspace.id)))
         .slice(0, MAX_REPORTED_ITEMS)
         .map((workspace) => ({
           workspaceId: String(workspace.id),
           title: workspace.title,
-          path: workspace.path,
-          lastActivityAt: iso(activityByPath.get(workspace.path) ?? 0),
+          path: workspaceDirectory(ctx.workspaceRegistry, workspace),
+          lastActivityAt: iso(activityByWorkspaceId.get(String(workspace.id)) ?? 0),
         })),
       attachedCount: attached.length,
       attached: attached.slice(0, MAX_REPORTED_ITEMS),

@@ -36,19 +36,20 @@ DeepSeek Harness 的持久会话日志由所有客户端、所有进程共享。
 - **定时扫描**：默认每 2 小时检查一次活跃工作区。
 - **活跃窗口**：默认 6 小时，以会话日志文件的修改时间为准；新发现的会话即使还没有对应工作区，也会让其所在目录成为活跃项。
 - **回到窗口扫描**：窗口重新可见时最多每分钟触发一次，覆盖“从 IDE 切回 Harness”的常见流程。
-- **自动创建工作区**：新会话的规范 `cwd` 没有对应工作区时自动创建。
+- **自动创建工作区**：新会话的规范 `cwd` 不属于任何工作区已配置的目录资源时自动创建。
 - **串行、幂等扫描**：单个会话失败只记录错误，不中断整次扫描。
 - **跨 Harness 检测**：发现其他本机 Agent Harness 的会话存储（内置 `pi` 与 `VS Code Copilot`；为 Claude Code、Codex、Gemini CLI、OpenCode 预留适配器位置）。外部存储只读，绝不修改。
 - **导入窗口**：侧边栏底部第二个入口，弹窗列出检测到的会话（Harness 徽标、标题、工作目录、消息数、模型、目标工作区），**支持按标题或文件夹路径搜索**（路径查询会列出该文件夹下的会话，带排序与匹配计数），可多选一键导入，逐行显示结果，中英文文案。
 - **原生会话合成**：把外部对话转换为经过校验的 DSH v4 持久会话（turn/step、工具调用与结果、标题）；导入过程中不调用模型。
-- **创建工作区并归入**：导入会话按规范 `cwd` 归入已有工作区；显式导入时缺失的工作区会被创建。
+- **创建工作区并归入**：导入会话按规范 `cwd` 匹配已有工作区配置的目录资源并归入；显式导入时缺失的工作区会被创建。
 - **幂等导入**：确定性会话 id，同一外部会话重复导入会报告“已导入”，不会产生重复会话。
 - **可脚本化 API**：带鉴权围栏的 `/session-import/*` 路由，既服务弹窗，也可由本机脚本调用。
 - **中英文界面**：跟随 Harness 的语言设置。
 
 ## 前置条件
 
-- DeepSeek Harness 0.3.0-rc.2 或更新版本；
+- DeepSeek Harness `^0.3.0-rc.2 || ^0.4.0-rc.1`（已在 `0.3.0-rc.5` 与 `0.4.0-rc.1`
+  上验证）；DSH 的每个 0.x 次版本都是兼容边界，扩大范围前需重新验证；
 - 使用 Web 或 Desktop profile，并且该组合挂载了 Workspace 插件和 Web 侧边栏；
 - 启用了会话持久化（随附的 JSONL 后端即可）；
 - 插件没有 npm 依赖，只使用 Node 内置模块和 [`index.js`](index.js) 中列出的 Harness 服务：`webServer`、`sessionPersistence`、`workspaceRegistry`、`sessionData`；
@@ -130,7 +131,7 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 | `/session-import/import` | `POST` | 导入选中候选；body `{ "selections": ["<candidateKey>", …], "workspace": "auto" }` |
 | `/session-import/status` | `GET` | 配置、进行中标记、最近一次扫描/导入摘要 |
 
-`workspace` 也可以是 `{ "kind": "existing", "workspaceId": "…" }` 或 `{ "kind": "new", "cwd": "/abs/path" }`；默认 `"auto"` 按规范 `cwd` 匹配已有工作区，必要时创建。一个请求是一批选择，HTTP 返回 200，并在 `imported` / `skipped` / `errors` 数组中给出逐项结果；Host 进程内串行执行。
+`workspace` 也可以是 `{ "kind": "existing", "workspaceId": "…" }` 或 `{ "kind": "new", "cwd": "/abs/path" }`；默认 `"auto"` 把规范 `cwd` 与已有工作区的每个目录资源匹配，必要时创建。一个请求是一批选择，HTTP 返回 200，并在 `imported` / `skipped` / `errors` 数组中给出逐项结果；Host 进程内串行执行。
 
 ### 适配器
 
@@ -211,7 +212,7 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
    **搜索**：搜索框把 `{ "query": … }` 发到 `/session-import/search`，由 Host 在内存中过滤缓存候选。标题/模型/工具文本按不区分大小写匹配（多个词需全部命中）；路径形态的查询作为整体短语与工作目录匹配，结果按「完全一致 → 子目录 → 包含」排序。客户端也会即时本地筛选，并在旧版 Host 没有搜索路由时作为兜底；Host 的返回保证扫描结果被截断时搜索仍然完整。搜索不会触碰适配器、外部存储或文件系统。
 3. **转换**：`import/events.js` 由规范化对话合成 v4 事件日志：每条用户消息一个 turn，每个 assistant 响应一个 step，`tool/call` 与 `tool/result` 成对出现；首个 surface 事件是受保护的空 `system/message`（否则会话首次恢复会不可读）；追加 `session/title`；对外部已宣告但没有结果的工具调用补一条 `TOOL_OUTCOME_UNKNOWN` 修复结果。
 4. **校验并创建**：候选产物交给当前 `ctx.sessionData.create(header, { seed })`，由该服务校验会话头部与 seed 并写入持久会话；会话 id 是由 `(harness, 外部会话 id)` 推导出的确定性 `session-<uuid5>`，这正是无需额外台账即可幂等导入的关键。
-5. **归置**：把会话规范 `cwd` 与 `ctx.workspaceRegistry.list()` 匹配；显式导入时缺失的工作区会被创建，然后 `workspace.attachSession(id)` 通过常规 Workspace follow 流发布变更。
+5. **归置**：把会话规范 `cwd` 与 `ctx.workspaceRegistry.list()` 中每个工作区的目录资源匹配（DSH 0.4 为 `environments.get(defaultEnvironmentId).resources`，0.3 为单一 `path`）；显式导入时缺失的工作区会被创建，然后 `workspace.attachSession(id)` 通过常规 Workspace follow 流发布变更。返回的 `workspacePath` 和新建工作区的 `path` 始终是工作区主目录。
 6. **刷新**：弹窗在导入完成后调用旧版客户端会话目录刷新（如可用）；当前客户端通过 `workspace.follow` 接收工作区变更。
 
 导入后的会话就是普通 DSH 持久会话：可以打开、重命名，也可以在 Harness 中继续对话（恢复后的 agent loop 会自行追加 turn/step 与 request header）。
@@ -232,7 +233,7 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 ## 限制
 
 - 只能发现**已持久化**的会话；另一进程刚创建、尚未落盘的会话要等下一次扫描。
-- 工作区匹配是**规范 `cwd` 精确匹配**，不做父目录包含匹配。
+- 工作区匹配是**规范 `cwd` 对工作区已配置目录资源的精确匹配**（主目录及 DSH 0.4 environment 的附加目录），不做父目录包含匹配。
 - 默认跳过 `origin: "subagent"` 和 `migration-required` 会话。
 - 不会把另一进程正在写入的会话内容实时流到已打开页面；它解决发现、归置和目录/元数据刷新，打开会话时读取的是最新持久日志。
 - 两个进程同时写同一个会话仍属于 Harness 本身不支持的使用方式。
@@ -262,6 +263,7 @@ dsh plugin --profile web add https://github.com/FrozMN/dsh-session-adopt
 | [`import/events.js`](import/events.js) | 规范化对话 → 经校验的 DSH v4 事件日志 |
 | [`import/ids.js`](import/ids.js) | 确定性会话 id（UUIDv5），支撑幂等导入 |
 | [`import/registry.js`](import/registry.js) | 适配器扫描、候选缓存、工作区提示 |
+| [`import/workspace.js`](import/workspace.js) | 读取工作区全部目录资源并报告主目录（DSH 0.4 environment；旧版 `path` 回退） |
 | [`import/adapters/`](import/adapters/) | 适配器契约与内置 `pi`、`copilot` 适配器 |
 | [`client.js`](client.js) | 浏览器插件：侧边栏动作（同步 + 导入弹窗）、语言词典 |
 | [`test/`](test/) | 事件构建与导入编排的自包含测试 |
@@ -287,6 +289,31 @@ node -e "for (const f of ['package.json','locale/en.json','locale/zh.json']) JSO
 只需把插件行/bundle 关开一次（无需重启应用）；客户端代码是浏览器模块，更新后刷新页面（或等待
 client HMR 帧）即可。导入器通过当前 SessionData 服务创建转换产物，
 仓库测试固定事件不变量。
+
+若要针对已安装的 DSH 校验合成后的会话（而不是只跑自包含测试），把 `DSH_INSTALL_DIR` 指向
+`node_modules/@deepseek-ai/dsh`，再运行 `node --test test/dsh-runtime-contract.test.mjs`。
+CI 中设置 `DSH_CONTRACT_REQUIRED=1` 可让运行时无法加载时直接失败而不是跳过；仓库的 DSH
+版本兼容性 CI 任务也应在每个目标版本上运行同一个契约检查。
+
+## DSH 兼容性自动化
+
+[`check.yml`](.github/workflows/check.yml) 在 Node 24.22.3 上运行自包含测试，并在隔离的 `DSH_HOME`
+中真实启动 npm 安装的 `0.3.0-rc.5`、`0.4.0-rc.1`。每个运行时任务都以
+`DSH_CONTRACT_REQUIRED=1` 执行导入会话契约，并把本仓库作为链接 bundle 安装（不使用版本豁免），
+再请求 `/session-adopt/status`。
+
+[`dsh-upstream-watch.yml`](.github/workflows/dsh-upstream-watch.yml) 每六小时运行一次，也可手动触发。
+定时任务读取 npm 的 **`latest` dist-tag**（官方稳定通道），不会把版本号里有没有 `rc` 当作稳定与否的
+猜测依据。DSH 的 RC 在 GitHub 上标为 prerelease；当前 npm `latest` 是 `0.3.0-rc.5`，而
+`0.4.0-rc.1` 在 `next` 通道。要主动验证预览版，请在 **Run workflow** 选择 `channel=next` 或填写精确
+`version`。
+
+如果目标版本比 [`.github/dsh-compat.json`](.github/dsh-compat.json) 中所有已验证版本都新，工作流会准备
+一个补丁：把该运行时写入已验证集合；仅当旧范围不包含目标时，以 `|| ^<target>` 扩展
+`engines.dsh`；递增插件补丁版本并写 CHANGELOG。随后安装该精确 DSH 版本，运行 `npm run check`、
+`npm test`、运行时契约和真实启动/HTTP smoke。全部通过后才推送 `automation/dsh-<target>` 分支并
+创建或更新 Pull Request；失败时把候选补丁保留为 workflow artifact，并创建或评论 issue。工作流不会
+发布包，也不会打 release tag。手动输入 `dry_run` 可跳过 PR，`force_test` 可对已记录的版本强制复测。
 
 ## 许可证
 

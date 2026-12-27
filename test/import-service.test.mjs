@@ -2,11 +2,11 @@
  * Self-contained tests for the import orchestrator.
  *
  * The host context is mocked with an in-memory SessionData create seam and a
- * minimal workspace registry. The mock deliberately mirrors the real services'
- * contract points this plugin depends on (existence check, SessionData seed
- * validation, header cwd validation on attach) so the orchestration semantics
- * — including idempotency and per-selection error isolation — are pinned
- * without a live Harness.
+ * DSH 0.4-shaped Workspace registry: a Workspace has a default environment
+ * rather than a `path`, membership is independent of `cwd`, and an attached
+ * id must name a stored Session and belong to at most one Workspace. The mock
+ * pins those contract points plus idempotency and per-selection error
+ * isolation without needing the desktop Host.
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
@@ -28,6 +28,8 @@ const CWD = realpathSync(mkdtempSync(join(tmpdir(), 'session-adopt-test-')))
 function mockHost(options = {}) {
   const stored = new Map()
   const workspaces = []
+  /** DSH 0.4 environment id to its ordered directory resources (first is the main directory). */
+  const environments = new Map()
   let workspaceCounter = 0
   let closedHandles = 0
   /** Sessions whose next write is forced to fail. */
@@ -73,21 +75,37 @@ function mockHost(options = {}) {
     get(id) {
       return workspaces.find((workspace) => String(workspace.id) === id)
     },
+    environments: {
+      mainDirectory(id) {
+        const directories = environments.get(id)
+        if (directories === undefined) throw new Error(`unknown environment ${id}`)
+        return directories[0]
+      },
+      get(id) {
+        const directories = environments.get(id)
+        return directories === undefined
+          ? undefined
+          : { id, resources: directories.map((path) => ({ kind: 'dir', path })) }
+      },
+    },
     async create(path) {
-      const existing = workspaces.find((workspace) => workspace.path === path)
+      const existing = workspaces.find((workspace) => environments.get(workspace.defaultEnvironmentId)[0] === path)
       if (existing !== undefined) return existing
+      const environmentId = `env-${workspaceCounter + 1}`
       const workspace = {
         id: `ws-${++workspaceCounter}`,
-        path,
+        defaultEnvironmentId: environmentId,
         title: basename(path) || path,
         sessionIds: [],
         async attachSession(sessionId) {
           const record = stored.get(sessionId)
           if (record === undefined) throw new Error(`cannot attach unknown session ${sessionId}`)
-          if (record.header.cwd !== this.path) throw new Error(`header cwd ${record.header.cwd} does not match ${this.path}`)
+          const owner = workspaces.find((candidate) => candidate !== this && candidate.sessionIds.includes(sessionId))
+          if (owner !== undefined) throw new Error(`session ${sessionId} is already owned by ${owner.id}`)
           if (!this.sessionIds.includes(sessionId)) this.sessionIds.unshift(sessionId)
         },
       }
+      environments.set(environmentId, [path])
       workspaces.push(workspace)
       return workspace
     },
@@ -99,7 +117,7 @@ function mockHost(options = {}) {
     workspaceRegistry,
     logger: { info() {}, warn() {}, error() {} },
   }
-  return { ctx, stored, workspaces, failing, stats: () => ({ closedHandles }) }
+  return { ctx, stored, workspaces, environments, failing, stats: () => ({ closedHandles }) }
 }
 
 /**
@@ -192,7 +210,10 @@ test('import writes a valid session and attaches it to a new workspace', async (
   assert.ok(record.events.length > 0)
   assert.equal(record.header.cwd, CWD)
   assert.equal(host.workspaces.length, 1)
+  assert.equal('path' in host.workspaces[0], false)
   assert.deepEqual(host.workspaces[0].sessionIds, [expectedId])
+  assert.equal(imported.workspacePath, CWD)
+  assert.equal(result.createdWorkspaces[0].path, CWD)
 })
 
 test('re-import is idempotent and reports the existing session', async () => {
@@ -216,6 +237,33 @@ test('an explicit existing workspace that owns the cwd receives the session', as
   const result = await service.importSelections({ selections: ['fake:one'], workspace: { kind: 'existing', workspaceId: String(workspace.id) } })
   assert.equal(result.errors.length, 0)
   assert.equal(result.createdWorkspaceCount, 0)
+  assert.deepEqual(host.workspaces[0].sessionIds, [result.imported[0].sessionId])
+})
+
+test('import matches a secondary environment directory, hints the existing Workspace, and keeps its main path', async () => {
+  const host = mockHost()
+  const main = CWD
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), 'session-adopt-extra-cwd-')))
+  const workspace = await host.ctx.workspaceRegistry.create(main)
+  host.environments.get(workspace.defaultEnvironmentId).push(extra)
+  const service = new SessionImportService({
+    ctx: host.ctx,
+    adapters: [fakeAdapter({ cwd: extra })],
+    options: { importEnabled: true, maxMessages: 4000, maxCandidates: 500 },
+  })
+  const scan = await service.scan({})
+  assert.equal(scan.candidates[0].workspaceHint.kind, 'existing')
+  assert.equal(scan.candidates[0].workspaceHint.workspaceId, String(workspace.id))
+  assert.equal(scan.candidates[0].workspaceHint.path, main)
+
+  const result = await service.importSelections({ selections: ['fake:one'], workspace: 'auto' })
+  assert.equal(result.errors.length, 0)
+  assert.equal(result.imported.length, 1)
+  assert.equal(result.createdWorkspaceCount, 0)
+  assert.equal(result.imported[0].workspaceId, String(workspace.id))
+  assert.equal(result.imported[0].attached, 'attached')
+  assert.equal(result.imported[0].workspacePath, main)
+  assert.equal(host.workspaces.length, 1)
   assert.deepEqual(host.workspaces[0].sessionIds, [result.imported[0].sessionId])
 })
 

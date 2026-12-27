@@ -1,0 +1,162 @@
+name: dsh-upstream-watch
+
+# The stable channel is npm's `latest` dist-tag, not GitHub's "latest release"
+# (DSH currently marks its RC releases as prereleases). `next`/`alpha` and an
+# explicit version are available for deliberate preview validation.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: DSH npm channel (stable=latest, next, alpha)
+        type: choice
+        default: stable
+        options:
+          - stable
+          - next
+          - alpha
+      version:
+        description: Exact DSH version to validate instead of resolving a channel (for example 0.4.0-rc.1)
+        required: false
+        type: string
+      dry_run:
+        description: Run checks and upload the proposed patch without opening a pull request
+        required: false
+        default: false
+        type: boolean
+      force_test:
+        description: Run the DSH runtime checks even when the target is already recorded as tested
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: dsh-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - name: Install development dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Resolve DSH target
+        id: target
+        env:
+          WATCH_CHANNEL: ${{ inputs.channel || 'stable' }}
+          WATCH_VERSION: ${{ inputs.version || '' }}
+        run: node .github/scripts/dsh-watch.mjs resolve --channel "$WATCH_CHANNEL" --version "$WATCH_VERSION"
+      - name: Prepare compatibility release
+        id: prepare
+        run: node .github/scripts/dsh-watch.mjs prepare --target "${{ steps.target.outputs.version }}"
+      - name: Record proposed patch
+        if: steps.prepare.outputs.needs_update == 'true'
+        run: git diff --binary > "$RUNNER_TEMP/dsh-sync.patch"
+      - name: Upload proposed patch
+        if: steps.prepare.outputs.needs_update == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-compat-proposed-patch
+          path: ${{ runner.temp }}/dsh-sync.patch
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install pnpm for DSH plugin operations
+        if: steps.prepare.outputs.needs_update == 'true' || inputs.force_test == true
+        run: npm install --global pnpm@10.6.5
+      - name: Install target DSH runtime
+        if: steps.prepare.outputs.needs_update == 'true' || inputs.force_test == true
+        env:
+          DSH_TARGET: ${{ steps.target.outputs.version }}
+        run: npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "@deepseek-ai/dsh@$DSH_TARGET"
+      - name: Unit and syntax checks
+        id: unit
+        if: steps.prepare.outputs.needs_update == 'true' || inputs.force_test == true
+        run: npm run check && npm test
+      - name: Validate imported sessions against installed DSH
+        id: contract
+        if: steps.prepare.outputs.needs_update == 'true' || inputs.force_test == true
+        env:
+          DSH_INSTALL_DIR: ${{ runner.temp }}/dsh-runtime/node_modules/@deepseek-ai/dsh
+          DSH_CONTRACT_REQUIRED: '1'
+        run: node --test test/dsh-runtime-contract.test.mjs
+      - name: Boot real DSH and query dsh-session-adopt
+        id: smoke
+        if: steps.prepare.outputs.needs_update == 'true' || inputs.force_test == true
+        env:
+          DSH_SMOKE_CLI: ${{ runner.temp }}/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js
+          DSH_EXPECT_VERSION: ${{ steps.target.outputs.version }}
+        run: node .github/scripts/smoke-dsh.mjs
+      - name: Open or update compatibility pull request
+        id: pr
+        if: steps.prepare.outputs.needs_update == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.target.outputs.version }}
+          TARGET_CHANNEL: ${{ steps.target.outputs.channel }}
+          BRANCH: automation/dsh-${{ steps.target.outputs.version }}
+          OLD_PLUGIN_VERSION: ${{ steps.prepare.outputs.old_plugin_version }}
+          NEW_PLUGIN_VERSION: ${{ steps.prepare.outputs.new_plugin_version }}
+          OLD_RANGE: ${{ steps.prepare.outputs.old_range }}
+          NEW_RANGE: ${{ steps.prepare.outputs.new_range }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add package.json package-lock.json CHANGELOG.md .github/dsh-compat.json
+          git commit -m "chore(dsh): sync compatibility with DSH ${TARGET}"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          cat > "$RUNNER_TEMP/dsh-sync-pr.md" <<EOF
+          ## Automated DSH compatibility sync
+
+          - DSH target: \`${TARGET}\` (resolved from ${TARGET_CHANNEL})
+          - Plugin version: ${OLD_PLUGIN_VERSION} → ${NEW_PLUGIN_VERSION}
+          - \`engines.dsh\`: \`${OLD_RANGE}\` → \`${NEW_RANGE}\`
+          - Validated runtimes: \`.github/dsh-compat.json\`
+
+          Before opening this pull request, [the watcher run](${RUN_URL}) installed DSH ${TARGET} from npm and passed the syntax checks, unit tests, the imported-session contract against the installed DSH runtime, and a real DSH Web boot with an owner-authenticated request to \`/session-adopt/status\`.
+
+          The upstream release notes are at https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${TARGET}. This PR changes compatibility metadata, the plugin patch version, and the changelog; it does not publish or tag a release.
+          EOF
+
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "chore(dsh): support DSH ${TARGET}" --body-file "$RUNNER_TEMP/dsh-sync-pr.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "chore(dsh): support DSH ${TARGET}" --body-file "$RUNNER_TEMP/dsh-sync-pr.md"
+          fi
+      - name: Report failed compatibility update
+        if: failure() && steps.prepare.outputs.needs_update == 'true' && inputs.dry_run != true && (steps.unit.outcome == 'failure' || steps.contract.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.target.outputs.version }}
+          TITLE: DSH ${{ steps.target.outputs.version }} compatibility update failed
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXISTING=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          cat > "$RUNNER_TEMP/dsh-watch-failure.md" <<EOF
+          The automated compatibility run for DSH \`${TARGET}\` failed its checks. The proposed manifest patch is attached to [the workflow run](${RUN_URL}).
+
+          Review the failed unit/runtime checks, adapt the plugin, then run **dsh-upstream-watch → Run workflow** with this exact version (and **force_test** enabled) after merging the fix.
+          EOF
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file "$RUNNER_TEMP/dsh-watch-failure.md"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/dsh-watch-failure.md"
+          fi

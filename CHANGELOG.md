@@ -2,6 +2,60 @@
 
 All notable changes to this project are documented here.
 
+## 0.4.2 — 2026-12-27
+
+DSH 0.4 Workspace compatibility on a dual 0.3 / 0.4 support range.
+
+### Fixed
+
+- **Workspace reads no longer use the removed `workspace.path` field.** DSH
+  0.4 moved a Workspace's directories into an owned environment: the plugin now
+  reads the main directory through
+  `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`.
+  This applies to session-adoption scans, active-Workspace summaries, Workspace
+  creation/attachment results, cross-harness candidate hints, and import results.
+- **Every directory of a DSH 0.4 default environment is matched.** The plugin
+  now reads `environments.get(defaultEnvironmentId).resources` and indexes all
+  `kind: 'dir'` entries, not just the main directory. Session adoption,
+  activity attribution, import hints/resolution and Workspace reuse now match
+  a session whose canonical `cwd` is an additional Workspace directory, so no
+  duplicate Workspace is created. The first Workspace in registry list order
+  wins when resources overlap. Externally reported `path` / `workspacePath`
+  fields still mean the main directory.
+- **Workspaces sharing directories are handled by identity.** Activity is
+  keyed by Workspace id instead of directory path. A sibling Workspace no
+  longer inherits another's activity or attachment.
+- **The seed artifact is checked against the real runtime.** An optional
+  contract test loads the installed `@deepseek-ai/dsh-session` and
+  `@deepseek-ai/dsh-session-store` validators and replays a multi-turn artifact
+  with reasoning, tool calls, tool results and usage. It runs in CI when
+  `DSH_INSTALL_DIR` is supplied and skips in a dependency-free local `npm test`.
+  The contract passed against both installed `0.3.0-rc.5` and `0.4.0-rc.1`.
+
+### Changed
+
+- Package version is now `0.4.2`, and `engines.dsh` is
+  `^0.3.0-rc.2 || ^0.4.0-rc.1`. The new environment reader is used on DSH 0.4;
+  the retained `workspace.path` fallback was verified on a real npm-installed
+  DSH 0.3.0-rc.5 in an isolated `DSH_HOME`: linked installation without a
+  version exemption after this range change, Web Host startup, authenticated
+  `GET /session-adopt/status` (200 JSON), a pi import creating a Workspace,
+  and a follow-up manual scan reporting one active Workspace with zero errors.
+  The 0.4 line was verified on 0.4.0-rc.1. Each DSH 0.x minor remains a new
+  compatibility boundary and must be revalidated.
+- The Workspace mocks in the import tests now model DSH 0.4 environments
+  (no `Workspace.path`, membership independent of `cwd`, one owning Workspace),
+  and new route-level tests cover 0.4-shaped scan and creation flows.
+- **Automated upstream compatibility tracking.** `check.yml` now tests both
+  supported runtime lines in real isolated DSH Web boots and runs the imported
+  session contract against each installed runtime. The new
+  `dsh-upstream-watch.yml` reads npm's stable `latest` dist-tag every six
+  hours, stages a conservative patch version/range/changelog update for newer
+  releases, validates it against the real target runtime, and opens a pull
+  request only after every check passes. Preview channels and exact versions
+  can be validated manually; failures are filed as issues with the proposed
+  patch attached. See the README's DSH compatibility automation section.
+
 ## 0.4.1 — 2026-12-15
 
 DSH 0.3.0-rc.2 compatibility for the plugin's HTTP routes and session writes.

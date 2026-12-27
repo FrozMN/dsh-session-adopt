@@ -19,6 +19,7 @@ import { isAbsolute } from 'node:path'
 import { buildSessionArtifact, DEFAULT_MAX_MESSAGES, ImportBuildError } from './events.js'
 import { importedSessionId } from './ids.js'
 import { ImportError, ImportRegistry, messageOf } from './registry.js'
+import { workspaceDirectories, workspaceDirectory } from './workspace.js'
 
 /** Largest number of selections one request may carry. */
 const MAX_SELECTIONS = 200
@@ -81,7 +82,15 @@ function importRequest(body) {
  * @returns {Map<string, object>} workspace entities keyed by canonical path.
  */
 function workspaceByPath(ctx) {
-  return new Map(ctx.workspaceRegistry.list().map((workspace) => [workspace.path, workspace]))
+  const byPath = new Map()
+  for (const workspace of ctx.workspaceRegistry.list()) {
+    // Match every directory resource of a DSH 0.4 Workspace, not only its main
+    // directory. Several Workspaces may share a directory; list order wins.
+    for (const directory of workspaceDirectories(ctx.workspaceRegistry, workspace)) {
+      if (!byPath.has(directory)) byPath.set(directory, workspace)
+    }
+  }
+  return byPath
 }
 
 /**
@@ -116,9 +125,12 @@ function workspaceResolver(ctx) {
       return existing
     }
     const workspace = await ctx.workspaceRegistry.create(target)
-    cache.set(workspace.path, workspace)
-    created.push({ workspaceId: String(workspace.id), title: workspace.title, path: workspace.path })
-    ctx.logger?.info?.(`session-adopt: created workspace "${workspace.title}" for imported session (${workspace.path})`)
+    const directory = workspaceDirectory(ctx.workspaceRegistry, workspace) ?? target
+    for (const resource of [...workspaceDirectories(ctx.workspaceRegistry, workspace), target]) {
+      cache.set(resource, workspace)
+    }
+    created.push({ workspaceId: String(workspace.id), title: workspace.title, path: directory })
+    ctx.logger?.info?.(`session-adopt: created workspace "${workspace.title}" for imported session (${directory})`)
     return workspace
   }
   return { resolve, created }
@@ -328,7 +340,7 @@ export class SessionImportService {
       sessionId: id,
       workspaceId: String(workspace.id),
       workspaceTitle: workspace.title,
-      workspacePath: workspace.path,
+      workspacePath: workspaceDirectory(this.ctx.workspaceRegistry, workspace) ?? cwd,
       title: artifact.stats.title,
       turns: artifact.stats.turns,
       messageCount: artifact.stats.messageCount,

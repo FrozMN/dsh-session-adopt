@@ -10,6 +10,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
 import { adapterContext } from './adapters/index.js'
+import { workspaceDirectories, workspaceDirectory } from './workspace.js'
 
 /** Bound on concurrent adapter metadata reads. */
 const LIST_CONCURRENCY = 8
@@ -177,7 +178,7 @@ function searchScore(candidate, terms) {
  * preview the client shows before the import creates one. `undefined` means the
  * path cannot be used at all (missing, relative, not a directory).
  * @param {string} cwd candidate working directory.
- * @param {Map<string, object>} workspaceByPath canonical workspace path index.
+ * @param {Map<string, { workspace: object, path: string }>} workspaceByPath canonical directory-resource index; `path` is the Workspace's main directory.
  * @param {(path: string) => Promise<string | undefined>} canonicalize cached realpath helper.
  * @returns {Promise<object | undefined>} workspace hint.
  */
@@ -187,7 +188,12 @@ async function workspaceHint(cwd, workspaceByPath, canonicalize) {
   if (canonical === undefined) return undefined
   const existing = workspaceByPath.get(canonical)
   if (existing !== undefined) {
-    return { kind: 'existing', workspaceId: String(existing.id), title: existing.title, path: existing.path }
+    return {
+      kind: 'existing',
+      workspaceId: String(existing.workspace.id),
+      title: existing.workspace.title,
+      path: existing.path,
+    }
   }
   // `basename` understands both separators, so a Windows path yields its last
   // segment instead of the whole drive-qualified string.
@@ -322,9 +328,18 @@ export class ImportRegistry {
       ? new Set(request.adapterIds.filter((id) => typeof id === 'string'))
       : undefined
     const selected = this.adapters.filter((adapter) => only === undefined || only.has(adapter.id))
-    const workspaceByPath = new Map(
-      this.ctx.workspaceRegistry.list().map((workspace) => [workspace.path, workspace]),
-    )
+    const workspaceByPath = new Map()
+    for (const workspace of this.ctx.workspaceRegistry.list()) {
+      const mainDirectory = workspaceDirectory(this.ctx.workspaceRegistry, workspace)
+      // A DSH 0.4 environment may list additional directories besides its
+      // main directory. Match all of them, keeping the first Workspace in
+      // registry order for a directory shared by several Workspaces.
+      for (const directory of workspaceDirectories(this.ctx.workspaceRegistry, workspace)) {
+        if (!workspaceByPath.has(directory)) {
+          workspaceByPath.set(directory, { workspace, path: mainDirectory ?? directory })
+        }
+      }
+    }
     /** @type {Map<string, string | undefined>} */
     const canonicalCache = new Map()
     /**

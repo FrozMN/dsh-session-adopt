@@ -10,6 +10,9 @@
  * Run with: `node --test dsh-session-adopt/test/import-search.test.mjs`
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { SessionImportService } from '../import/index.js'
@@ -85,6 +88,55 @@ test('search before any scan reports an empty universe', () => {
   assert.equal(result.matchedCount, 0)
   assert.deepEqual(result.candidates, [])
   assert.equal(result.truncated, false)
+})
+
+test('workspace hints match an additional DSH 0.4 directory resource and report the main directory', async () => {
+  const main = realpathSync(mkdtempSync(join(tmpdir(), 'session-adopt-hint-main-')))
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), 'session-adopt-hint-extra-')))
+  const resources = [
+    { kind: 'dir', path: main },
+    { kind: 'dir', path: extra },
+  ]
+  const ctx = {
+    workspaceRegistry: {
+      list: () => [{
+        id: 'ws-0',
+        title: 'Current project',
+        defaultEnvironmentId: 'env-0',
+        sessionIds: [],
+      }],
+      get: () => undefined,
+      environments: {
+        get(environmentId) {
+          assert.equal(environmentId, 'env-0')
+          return { id: environmentId, resources }
+        },
+        mainDirectory(environmentId) {
+          assert.equal(environmentId, 'env-0')
+          return main
+        },
+      },
+      create: async () => {
+        throw new Error('a candidate with an existing Workspace must not create another')
+      },
+    },
+    logger: { info() {}, warn() {} },
+  }
+  const adapter = {
+    id: 'fake',
+    title: { en: 'Fake harness', zh: '假工具' },
+    available: async () => ({ available: true, roots: ['/fake-store'] }),
+    listSessions: async () => [candidate(1, { cwd: extra })],
+    readSession: async () => ({ messages: [] }),
+  }
+  const registry = new ImportRegistry({ ctx, adapters: [adapter], options: {} })
+  const summary = await registry.scan({})
+  assert.deepEqual(summary.candidates[0].workspaceHint, {
+    kind: 'existing',
+    workspaceId: 'ws-0',
+    title: 'Current project',
+    path: main,
+  })
 })
 
 test('an empty query returns every candidate, newest first', async () => {

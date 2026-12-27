@@ -40,19 +40,21 @@ This plugin closes that gap at runtime:
   session makes its directory active even when no Workspace exists for it yet.
 - **Focus scan** when the window becomes visible again (at most once per minute), which covers the
   usual “switch back from the IDE” flow.
-- **Automatic Workspace creation** for new sessions whose canonical `cwd` has no registration.
+- **Automatic Workspace creation** for new sessions whose canonical `cwd` is not a configured directory resource of any Workspace.
 - **Idempotent, serialized scans**; failures are reported per session instead of aborting the scan.
 - **Cross-harness detection** of foreign session stores (`pi` and `VS Code Copilot` shipped, adapter slots for Claude Code, Codex, Gemini CLI and OpenCode). Foreign stores are only ever read.
 - **Import dialog** in the sidebar footer: a window listing detected sessions with harness badge, title, cwd, message count, model and target Workspace; **search by title or folder path** (path-shaped queries list the sessions under that folder, ranked, with match counts); select several and import in one click, with per-row outcomes and English/Chinese copy.
 - **Native session synthesis**: the foreign conversation is converted into a validated DSH v4 durable session (turns, steps, tool calls/results, title) without calling a model during the import.
-- **Workspace creation and attachment**: imports land in the Workspace matching the session's canonical `cwd`; a missing Workspace is created on explicit import.
+- **Workspace creation and attachment**: imports land in the Workspace whose configured directories include the session's canonical `cwd`; a missing Workspace is created on explicit import.
 - **Idempotent imports**: deterministic session ids mean re-importing the same foreign session reports “already imported” instead of creating a duplicate.
 - **Scriptable API**: auth-fenced `/session-import/*` routes back the dialog and can be driven by local tooling.
 - **English and Chinese UI**, following the Harness locale.
 
 ## Requirements
 
-- DeepSeek Harness 0.3.0-rc.2 or newer.
+- DeepSeek Harness `^0.3.0-rc.2 || ^0.4.0-rc.1` (verified against `0.3.0-rc.5`
+  and `0.4.0-rc.1`). Each DSH 0.x minor is a compatibility boundary and needs
+  revalidation before widening the range.
 - A DeepSeek Harness Web or Desktop profile that mounts the Workspace plugin and the Web sidebar.
 - Session persistence (the shipped JSONL backend is fine).
 - No npm dependencies; the plugin only uses Node built-ins and the Harness services listed in
@@ -158,7 +160,8 @@ scan):
 | `/session-import/status` | `GET` | Config, in-flight flags, last scan and last import summaries |
 
 `workspace` may also be `{ "kind": "existing", "workspaceId": "…" }` or `{ "kind": "new", "cwd": "/abs/path" }`;
-the default `"auto"` matches an existing Workspace by canonical `cwd` and creates one when needed. A
+the default `"auto"` matches the canonical `cwd` against every directory resource of an existing
+Workspace and creates one when needed. A
 request is a single selection batch, returns HTTP 200 with per-selection `imported` / `skipped` /
 `errors` arrays, and is serialized inside the Host process.
 
@@ -283,9 +286,11 @@ filesystem path.
    `ctx.sessionData.create(header, { seed })`, which validates the header and seed and stores the
    session. The deterministic `session-<uuid5>` id derives from `(harness, foreign session id)`, which
    is what makes re-import idempotent without any sidecar ledger.
-5. **File** — the session's canonical `cwd` is matched against `ctx.workspaceRegistry.list()`; a missing
-   Workspace is created on an explicit import, then `workspace.attachSession(id)` publishes the change
-   through the normal Workspace follow stream.
+5. **File** — the session's canonical `cwd` is matched against every directory resource of each
+   `ctx.workspaceRegistry.list()` Workspace (`environments.get(defaultEnvironmentId).resources` on DSH
+   0.4, or the single `path` on 0.3). A missing Workspace is created on an explicit import, then
+   `workspace.attachSession(id)` publishes the change through the normal Workspace follow stream. The
+   imported `workspacePath` and created-Workspace `path` always report the Workspace's main directory.
 6. **Refresh** — after importing, the dialog calls the legacy client session-catalog refresh when the
    client exposes it; current clients receive the Workspace change through `workspace.follow`.
 
@@ -321,7 +326,9 @@ Workspace are always attached, regardless of age.
 
 - Only **materialized** durable sessions are discoverable. A session that has been created in
   another process but not yet written is missed until the next scan.
-- Workspace matching is an **exact canonical `cwd`** match, not a parent-directory match.
+- Workspace matching is an **exact canonical `cwd`** match against the Workspace's configured directory
+  resources (the main directory and any additional DSH 0.4 environment directories), not a
+  parent-directory match.
 - `origin: "subagent"` sessions and `migration-required` sessions are skipped by default.
 - The plugin does **not** stream another process's ongoing writes into an already open page. It
   solves discovery, Workspace placement, and catalog/metadata refresh; opening a session reads the
@@ -383,6 +390,7 @@ Cross-harness import adds its own boundaries:
 | [`import/events.js`](import/events.js) | Normalized transcript → validated DSH v4 event log |
 | [`import/ids.js`](import/ids.js) | Deterministic session ids (UUIDv5) for idempotent imports |
 | [`import/registry.js`](import/registry.js) | Adapter scanning, candidate cache, Workspace hints |
+| [`import/workspace.js`](import/workspace.js) | Workspace directory-resource lookup and main-directory reporting (DSH 0.4 environments; legacy `path` fallback) |
 | [`import/adapters/`](import/adapters/) | Adapter contract plus the shipped `pi` and `copilot` adapters |
 | [`client.js`](client.js) | Browser plugin: sidebar actions (sync + import dialog), locale dictionaries |
 | [`test/`](test/) | Self-contained event-builder, import-orchestrator and search tests |
@@ -413,6 +421,36 @@ profile, so after editing host code toggle the plugin row/bundle off and on (no 
 code is a browser module and a page refresh (or the harness client HMR frame) is enough when it changes.
 The importer creates the converted artifact through the current SessionData service, and the repository
 tests pin the event invariants.
+
+To validate the synthesized session against an installed DSH (rather than only the self-contained
+tests), point `DSH_INSTALL_DIR` at `node_modules/@deepseek-ai/dsh` and run
+`node --test test/dsh-runtime-contract.test.mjs`. Set `DSH_CONTRACT_REQUIRED=1` in CI so a runtime
+that cannot be loaded fails the check instead of skipping it. This is the same contract gate that a
+DSH-version compatibility CI job should run for every target release.
+
+## DSH compatibility automation
+
+[`check.yml`](.github/workflows/check.yml) runs the dependency-free tests on Node 24.22.3 and then
+boots real npm-installed `0.3.0-rc.5` and `0.4.0-rc.1` runtimes in isolated `DSH_HOME`s. Each runtime
+job runs the imported-session contract with `DSH_CONTRACT_REQUIRED=1` and installs this checkout as
+a linked bundle without a version exemption before querying `/session-adopt/status`.
+
+[`dsh-upstream-watch.yml`](.github/workflows/dsh-upstream-watch.yml) runs every six hours and can be
+started manually. The scheduled track resolves npm's **`latest` dist-tag**, the official stable
+channel; it does not treat every version string without a prerelease suffix as stable. DSH marks its
+RC releases as GitHub prereleases, and at the time of this release npm `latest` is `0.3.0-rc.5`
+while `0.4.0-rc.1` is `next`. Use **Run workflow** with `channel=next` (or an exact `version`) to
+validate a preview deliberately.
+
+When the selected target is newer than every entry in [`.github/dsh-compat.json`](.github/dsh-compat.json),
+the watcher prepares a patch that records the tested runtime, widens `engines.dsh` with
+`|| ^<target>` only when the old range excludes it, bumps the plugin patch version, and updates the
+changelog. It installs that exact DSH runtime, runs `npm run check`, `npm test`, the runtime
+contract, and the real boot/HTTP smoke. Only after all checks pass does it push an
+`automation/dsh-<target>` branch and open or update a pull request. A failure leaves the proposed
+patch as a workflow artifact and opens or comments on an issue. The workflow never publishes or
+creates a release tag. Manual inputs `dry_run` and `force_test` skip the pull request or force the
+runtime checks for an already-recorded version.
 
 ## License
 
