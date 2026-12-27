@@ -437,10 +437,11 @@ a linked bundle without a version exemption before querying `/session-adopt/stat
 
 [`dsh-upstream-watch.yml`](.github/workflows/dsh-upstream-watch.yml) runs every six hours and can be
 started manually. The scheduled track resolves npm's **`latest` dist-tag**, the official stable
-channel; it does not treat every version string without a prerelease suffix as stable. DSH marks its
-RC releases as GitHub prereleases, and at the time of this release npm `latest` is `0.3.0-rc.5`
-while `0.4.0-rc.1` is `next`. Use **Run workflow** with `channel=next` (or an exact `version`) to
-validate a preview deliberately.
+channel; it follows the dist-tag rather than guessing from a version string or GitHub's prerelease
+flag. DSH marks its RC releases as GitHub prereleases and can move a candidate between `next` and
+`latest` (for example, `0.4.0-rc.1` was promoted to `latest` while this automation was being
+validated). Use **Run workflow** with `channel=next` (or an exact `version`) to validate a preview
+deliberately.
 
 When the selected target is newer than every entry in [`.github/dsh-compat.json`](.github/dsh-compat.json),
 the watcher prepares a patch that records the tested runtime, widens `engines.dsh` with

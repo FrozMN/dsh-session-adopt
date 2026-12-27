@@ -304,9 +304,9 @@ CI 中设置 `DSH_CONTRACT_REQUIRED=1` 可让运行时无法加载时直接失�
 
 [`dsh-upstream-watch.yml`](.github/workflows/dsh-upstream-watch.yml) 每六小时运行一次，也可手动触发。
 定时任务读取 npm 的 **`latest` dist-tag**（官方稳定通道），不会把版本号里有没有 `rc` 当作稳定与否的
-猜测依据。DSH 的 RC 在 GitHub 上标为 prerelease；当前 npm `latest` 是 `0.3.0-rc.5`，而
-`0.4.0-rc.1` 在 `next` 通道。要主动验证预览版，请在 **Run workflow** 选择 `channel=next` 或填写精确
-`version`。
+猜测依据。DSH 的 RC 在 GitHub 上标为 prerelease，且官方可能把一个候选版本从 `next` 提升到
+`latest`（本自动化验证期间 `0.4.0-rc.1` 就发生了这次提升）。要主动验证预览版，请在
+**Run workflow** 选择 `channel=next` 或填写精确 `version`。
 
 如果目标版本比 [`.github/dsh-compat.json`](.github/dsh-compat.json) 中所有已验证版本都新，工作流会准备
 一个补丁：把该运行时写入已验证集合；仅当旧范围不包含目标时，以 `|| ^<target>` 扩展
